@@ -4425,12 +4425,24 @@ SSH_TAILNET_V6 = "fd7a:115c:a1e0::/48"
 
 
 async def _security_status() -> dict:
-    """SSH のサービス状態と UFW 許可状態を返す。"""
-    ssh_active = (await run_cmd("systemctl is-active ssh 2>/dev/null", timeout=10))["stdout"].strip() == "active"
-    ssh_enabled = (await run_cmd("systemctl is-enabled ssh 2>/dev/null", timeout=10))["stdout"].strip() == "enabled"
+    """SSH のサービス／ソケット状態と UFW 許可状態を返す。"""
+    # Ubuntu は ssh.socket による socket activation が使われる。
+    # ssh.service が停止していても ssh.socket が 22 番を待受し続けるため、
+    # どちらかが有効なら SSH は有効とみなす。
+    (svc_active, svc_enabled, sock_active, sock_enabled) = await asyncio.gather(*[
+        run_cmd("systemctl is-active ssh 2>/dev/null", timeout=10),
+        run_cmd("systemctl is-enabled ssh 2>/dev/null", timeout=10),
+        run_cmd("systemctl is-active ssh.socket 2>/dev/null", timeout=10),
+        run_cmd("systemctl is-enabled ssh.socket 2>/dev/null", timeout=10),
+    ])
+    ssh_socket_active = sock_active["stdout"].strip() == "active"
+    ssh_socket_enabled = sock_enabled["stdout"].strip() in ("enabled", "static", "indirect")
+    ssh_active = svc_active["stdout"].strip() == "active" or ssh_socket_active
+    ssh_enabled = svc_enabled["stdout"].strip() == "enabled" or ssh_socket_enabled
 
     ufw_r = await run_cmd(_sudo("ufw status verbose"), timeout=15)
     ufw_ok = ufw_r["returncode"] == 0
+    ufw_active = "Status: active" in ufw_r["stdout"] if ufw_ok else False
     lines = ufw_r["stdout"].splitlines() if ufw_ok else []
     ssh_anywhere = any(re.match(r"^\s*22(?:\s+\(v6\))?\s+ALLOW IN\s+Anywhere", line) for line in lines)
     ssh_tailnet = any(
@@ -4440,9 +4452,12 @@ async def _security_status() -> dict:
     )
     return {
         "ufw_ok": ufw_ok,
+        "ufw_active": ufw_active,
         "ssh": {
             "active": ssh_active,
             "enabled": ssh_enabled,
+            "socket_active": ssh_socket_active,
+            "socket_enabled": ssh_socket_enabled,
             "firewall_anywhere": ssh_anywhere,
             "firewall_tailnet": ssh_tailnet,
             "firewall": "anywhere" if ssh_anywhere else ("tailnet" if ssh_tailnet else "none"),
@@ -4478,20 +4493,38 @@ async def security_ssh_tailnet():
         return {"success": False, "message": f"UFW ルールの変更に失敗しました: {err}",
                 **await _security_status()}
 
+    # ルールを追加しても UFW が無効では意味がないため有効化する。
+    # --force で確認プロンプトを回避する。
+    ufw_note = ""
+    if not (await _security_status())["ufw_active"]:
+        enabled = await run_cmd(_sudo("ufw --force enable"), timeout=30)
+        if enabled["returncode"] != 0:
+            err = (enabled["stderr"] or enabled["stdout"]).strip()[:500]
+            return {"success": False, "message": f"UFW の有効化に失敗しました: {err}",
+                    **await _security_status()}
+        ufw_note = " UFW も有効化しました。"
+
     return {"success": True,
-            "message": f"SSH を Tailnet 内 ({SSH_TAILNET_V4} / {SSH_TAILNET_V6}) 限定に変更しました。",
+            "message": f"SSH を Tailnet 内 ({SSH_TAILNET_V4} / {SSH_TAILNET_V6}) 限定に変更しました。{ufw_note}",
             **await _security_status()}
 
 
 @app.post("/api/system/security/ssh-disable")
 async def security_ssh_disable():
-    """sshd を停止・自動起動無効化し、UFW の SSH 許可も削除する。"""
-    stopped = await run_cmd(_sudo("systemctl stop ssh"), timeout=30)
-    disabled = await run_cmd(_sudo("systemctl disable ssh"), timeout=30)
-    if stopped["returncode"] != 0 or disabled["returncode"] != 0:
-        err = (stopped["stderr"] or stopped["stdout"] or disabled["stderr"]).strip()[:500]
-        return {"success": False, "message": f"sshd の無効化に失敗しました: {err}",
-                **await _security_status()}
+    """ssh.service と ssh.socket を停止・無効化し、UFW の SSH 許可も削除する。"""
+    # Ubuntu の ssh.socket (socket activation) を止めないと、
+    # ssh.service が停止していても 22 番を待受し続ける。
+    steps = [
+        _sudo("systemctl stop ssh.socket ssh"),
+        _sudo("systemctl disable ssh.socket ssh"),
+        _sudo("systemctl mask ssh.socket"),
+    ]
+    for cmd in steps:
+        r = await run_cmd(cmd, timeout=30)
+        if r["returncode"] != 0:
+            err = (r["stderr"] or r["stdout"]).strip()[:500]
+            return {"success": False, "message": f"SSH の無効化に失敗しました: {err}",
+                    **await _security_status()}
 
     await run_cmd(_sudo("ufw delete allow 22"), timeout=30)
     for network in (SSH_TAILNET_V4, SSH_TAILNET_V6):
@@ -4500,7 +4533,7 @@ async def security_ssh_disable():
             timeout=30,
         )
     return {"success": True,
-            "message": "SSH を無効化しました (sshd 停止・自動起動無効・UFW 許可削除)。",
+            "message": "SSH を無効化しました (ssh.service / ssh.socket 停止・自動起動無効・UFW 許可削除)。",
             **await _security_status()}
 
 

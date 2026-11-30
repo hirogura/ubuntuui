@@ -909,7 +909,7 @@
               <span style="font-weight:600;">SSHを無効化する</span>
               <span id="security-ssh-disable-badge"><span class="badge badge-other">確認中...</span></span>
             </div>
-            <div class="muted" style="font-size:0.78rem;">sshd を停止して自動起動を無効化し、UFW の SSH 許可ルールも削除します。すべての SSH 接続ができなくなります。</div>
+            <div class="muted" style="font-size:0.78rem;">ssh.service と ssh.socket (socket activation) を停止・自動起動無効化・マスクし、UFW の SSH 許可ルールも削除します。22 番ポートの待受も解除され、すべての SSH 接続ができなくなります。</div>
             <div class="muted" id="security-ssh-disable-detail" style="font-size:0.78rem;"></div>
           </div>
         </div>
@@ -968,6 +968,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=42"></script>
+  <script src="/static/app.js?v=43"></script>
 </body>
 </html>

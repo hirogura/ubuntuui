@@ -3525,7 +3525,9 @@ function renderSecuritySettings(data) {
   const fw = ssh.firewall;
   const fwLabels = { anywhere: 'Anywhere', tailnet: 'Tailnet内限定', none: '許可なし' };
   const fwLabel = data.ufw_ok === false ? '確認不可' : (fwLabels[fw] || '不明');
-  const sshDetail = `sshd: ${ssh.active ? 'active' : 'inactive'} / 自動起動: ${ssh.enabled ? 'enabled' : 'disabled'} / UFW: ${fwLabel}`;
+  const socketLabel = ssh.socket_active ? 'active' : 'inactive';
+  const fwState = data.ufw_active === true ? '有効' : '無効';
+  const sshDetail = `ssh: ${ssh.active ? 'active' : 'inactive'} / ssh.socket: ${socketLabel} / 自動起動: ${ssh.enabled ? 'enabled' : 'disabled'} / UFW: ${fwState} (${fwLabel})`;
 
   const tailnetBadge = document.getElementById('security-ssh-tailnet-badge');
   if (tailnetBadge) {
@@ -3595,7 +3597,7 @@ async function disableSsh() {
   return runSecurityAction(
     '/api/system/security/ssh-disable', { method: 'POST' },
     'security-ssh-disable-status', 'SSH を無効化しました。',
-    'SSH を完全に無効化しますか？\n\nsshd を停止して自動起動を無効化し、UFW の SSH 許可ルールも削除します。元に戻すには sshd の再有効化と UFW 許可が必要です。',
+    'SSH を完全に無効化しますか？\n\nssh.service と ssh.socket (Ubuntu の socket activation) を停止・自動起動無効化・マスクし、UFW の SSH 許可ルールも削除します。22 番ポートの待受も解除されます。元に戻すには ssh.socket のアンマスクと再有効化、UFW 許可が必要です。',
     'SSH を無効化中...'
   );
 }
