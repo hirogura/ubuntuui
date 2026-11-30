@@ -282,7 +282,7 @@ def get_primary_user() -> tuple[str, str, str]:
 
     # 2. Search for any UID >= 1000 user in /home
     for pw in pwd.getpwall():
-        if 1000 <= pw.pw_uid < 65534 and pw.pw_name != "ubuntuui":
+        if 1000 <= pw.pw_uid < 65534:
             if pw.pw_shell not in ("/bin/false", "/usr/sbin/nologin", "/bin/sync") and pw.pw_dir.startswith("/home/"):
                 return pw.pw_name, pw.pw_dir, pw.pw_shell or "/bin/bash"
 

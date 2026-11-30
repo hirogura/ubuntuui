@@ -10,11 +10,11 @@
 #
 # This script:
 # 1. Installs system dependencies
-# 2. Creates a dedicated user for ubuntu-UI
-# 3. Sets up sudoers for systemctl commands
-# 4. Clones from GitHub and deploys ubuntu-UI
-# 5. Creates systemd service
-# 6. Configures Tailscale serve (HTTPS)
+# 2. Sets up passwordless sudoers for the primary user
+# 3. Clones from GitHub and deploys ubuntu-UI to ~/workspace
+# 4. Creates systemd service
+# 5. Configures Tailscale serve (HTTPS)
+# 6. Syncs bundled app sources to installed copies
 # ============================================================
 
 set -euo pipefail
@@ -46,7 +46,6 @@ fi
 WORKSPACE_DIR="$TARGET_HOME/workspace/ubuntuui"
 APP_DIR="$WORKSPACE_DIR/ubuntuui-main"     # git ワークスペース (コードのみ)
 DATA_DIR="$WORKSPACE_DIR/ubuntuui-data"    # 個人情報などはワークスペース外に保存
-APP_USER="ubuntuui"
 
 log() { echo -e "${GREEN}[✔]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
@@ -98,44 +97,6 @@ apt update -qq
 # --- Install dependencies ---
 log "Installing system dependencies..."
 DEBIAN_FRONTEND=noninteractive apt install -y -qq python3 python3-pip python3-venv git network-manager iw wpasupplicant
-
-# --- Create app user ---
-if ! id "$APP_USER" &>/dev/null; then
-  log "Creating user: $APP_USER"
-  useradd -r -m -s /bin/bash "$APP_USER"
-else
-  info "User $APP_USER already exists"
-fi
-
-# --- Sudoers: allow management commands for ubuntuui user ---
-SUDOERS_FILE="/etc/sudoers.d/ubuntuui-systemctl"
-log "Configuring sudoers for $APP_USER..."
-cat > "$SUDOERS_FILE" << 'EOF'
-# ubuntu-UI: allow management and maintenance commands without password
-Defaults:ubuntuui env_keep += "DEBIAN_FRONTEND"
-ubuntuui ALL=(ALL) NOPASSWD: /usr/bin/systemctl, \
-    /usr/bin/apt, \
-    /usr/bin/apt-get, \
-    /usr/bin/dpkg, \
-    /usr/sbin/reboot, \
-    /sbin/reboot, \
-    /usr/bin/reboot, \
-    /usr/sbin/poweroff, \
-    /sbin/poweroff, \
-    /usr/bin/poweroff, \
-    /usr/bin/nmcli, \
-    /usr/sbin/wpa_cli, \
-    /usr/sbin/iw, \
-    /usr/sbin/rfkill, \
-    /usr/sbin/ip, \
-    /usr/bin/ip, \
-    /usr/bin/env, \
-    /usr/bin/su, \
-    /usr/bin/sudo
-EOF
-chmod 440 "$SUDOERS_FILE"
-
-visudo -cf "$SUDOERS_FILE" || err "Invalid sudoers file"
 
 # --- Sudoers for primary user (terminal access without password) ---
 if [[ -n "$PRIMARY_USER" ]]; then
@@ -216,11 +177,11 @@ fi
 "$APP_DIR/venv/bin/pip" install --quiet -r "$APP_DIR/requirements.txt"
 
 # --- Set ownership ---
-# アプリ本体はユーザーが編集するワークスペースなので対象ユーザー所有にする
+# アプリ本体はユーザーが編集するワークスペースなのでプライマリユーザー所有にする
 if [[ -n "$PRIMARY_USER" ]] && id "$PRIMARY_USER" &>/dev/null; then
   chown -R "$PRIMARY_USER:$PRIMARY_USER" "$APP_DIR"
 else
-  chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+  warn "プライマリユーザーを特定できませんでした。$APP_DIR の所有者は変更しません。"
 fi
 
 # --- Systemd service ---

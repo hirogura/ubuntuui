@@ -7,9 +7,8 @@
 # This script:
 # 1. Stops and disables the systemd service
 # 2. Removes the systemd service file
-# 3. Removes sudoers configuration
-# 4. Removes the app directory (/opt/ubuntuui)
-# 5. Optionally removes the ubuntuui user
+# 3. Removes sudoers configuration created for the primary user
+# 4. Removes the app directory (~/workspace/ubuntuui/ubuntuui-main and legacy /opt/ubuntuui)
 # ============================================================
 
 set -euo pipefail
@@ -32,8 +31,6 @@ else
 fi
 WORKSPACE_DIR="$TARGET_HOME/workspace/ubuntuui"
 APP_DIR="$WORKSPACE_DIR/ubuntuui-main"
-APP_USER="ubuntuui"
-SUDOERS_FILE="/etc/sudoers.d/ubuntuui-systemctl"
 SERVICE_FILE="/etc/systemd/system/ubuntuui.service"
 
 log() { echo -e "${GREEN}[✔]${NC} $1"; }
@@ -48,7 +45,6 @@ fi
 
 echo ""
 echo -e "${YELLOW}⚠  This will completely remove ubuntu-UI from this server.${NC}"
-echo -e "${YELLOW}   The ubuntuui user will also be removed.${NC}"
 echo ""
 read -p "Are you sure? (y/N): " CONFIRM
 if [[ "$CONFIRM" != "y" && "$CONFIRM" != "Y" ]]; then
@@ -79,12 +75,6 @@ if command -v tailscale &>/dev/null; then
   tailscale serve --https=3355 --bg off 2>/dev/null || true
 fi
 
-# --- Remove sudoers ---
-if [[ -f "$SUDOERS_FILE" ]]; then
-  log "Removing sudoers configuration..."
-  rm -f "$SUDOERS_FILE"
-fi
-
 # --- Remove primary user sudoers ---
 PRIMARY_USER=$(getent passwd 1000 | cut -d: -f1 2>/dev/null || echo "")
 if [[ -n "$PRIMARY_USER" && -f "/etc/sudoers.d/${PRIMARY_USER}-nopasswd" ]]; then
@@ -104,12 +94,6 @@ if [[ -d /opt/ubuntuui ]]; then
   rm -rf /opt/ubuntuui
 fi
 
-# --- Remove user ---
-if id "$APP_USER" &>/dev/null; then
-  log "Removing user: $APP_USER"
-  userdel -r "$APP_USER" 2>/dev/null || userdel "$APP_USER" 2>/dev/null || true
-fi
-
 # --- Done ---
 echo ""
 echo -e "${GREEN}============================================${NC}"
@@ -118,8 +102,7 @@ echo -e "${GREEN}============================================${NC}"
 echo ""
 echo -e "  ${CYAN}Removed:${NC}"
 echo -e "    - Systemd service: ubuntuui.service"
-echo -e "    - Sudoers: $SUDOERS_FILE"
-echo -e "    - Application: $APP_DIR"
-echo -e "    - User: $APP_USER"
+echo -e "    - Sudoers: /etc/sudoers.d/${PRIMARY_USER}-nopasswd"
+echo -e "    - Application: $APP_DIR (and legacy /opt/ubuntuui)"
 echo -e "    - Tailscale serve: HTTPS:3355"
 echo ""

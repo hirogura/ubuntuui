@@ -174,13 +174,12 @@ sudo bash setup.sh --no-restart     # デプロイのみ行い、再起動は手
 スクリプトは以下を自動で実行します:
 
 1. 依存パッケージ（Python 3 / venv / git / NetworkManager / iw / wpasupplicant）のインストール
-2. `ubuntuui` ユーザーの作成
-3. sudoers の設定 (systemctl / apt / dpkg / reboot / poweroff / nmcli / iw 等のコマンドをパスワードなしで実行可能。ターミナル利用のためUID 1000の主ユーザーにも設定)
-4. GitHub からリポジトリを取得して `~/workspace/ubuntuui/ubuntuui-main` にデプロイ（既存環境は `git reset --hard` で更新）
-5. Python 仮想環境の作成と依存パッケージのインストール
-6. systemd サービス (`ubuntuui.service`) の作成・起動
-7. 同梱アプリのソースをインストール先へ同期 (インストール済みのものだけ)
-8. `tailscale serve` の設定 (HTTPS:3355)
+2. sudoers の設定 (systemctl / apt / dpkg / reboot / poweroff / nmcli / iw 等のコマンドを主ユーザーがパスワードなしで実行可能にする。専用ユーザーは作成しない)
+3. GitHub からリポジトリを取得して `~/workspace/ubuntuui/ubuntuui-main` にデプロイ（既存環境は `git reset --hard` で更新）
+4. Python 仮想環境の作成と依存パッケージのインストール
+5. systemd サービス (`ubuntuui.service`) の作成・起動
+6. 同梱アプリのソースをインストール先へ同期 (インストール済みのものだけ)
+7. `tailscale serve` の設定 (HTTPS:3355)
 
 ### アクセス
 
@@ -203,10 +202,11 @@ sudo bash uninstall.sh
 以下のものが削除されます:
 
 - systemd サービス (ubuntuui.service)
-- sudoers 設定 (/etc/sudoers.d/ubuntuui-systemctl と主ユーザーの -nopasswd 設定)
+- sudoers 設定 (プライマリユーザー用の `/etc/sudoers.d/<user>-nopasswd`)
 - アプリケーション (`~/workspace/ubuntuui/ubuntuui-main` と旧 `/opt/ubuntuui`)
-- ubuntuui ユーザー
 - Tailscale serve 設定 (HTTPS:3355)
+
+専用の `ubuntuui` ユーザーは作成しないため、アンインストール時に削除されるユーザーはありません。
 
 ## サービス管理
 
@@ -228,7 +228,7 @@ sudo systemctl stop ubuntuui
 
 - ポート3355は**Tailscale内のみ**で公開
 - LANからはアクセス不可 (`tailscale serve` が外部リクエストを拒否)
-- `ubuntuui` ユーザーによる権限分離と sudoers によるコマンド制御
+- 専用ユーザーは作成せず、プライマリユーザーの sudoers 設定でコマンドを制御
 - ターミナルは `setpriv` で主ユーザーに切り替えて実行（Webサービス自体は Tailscale serve 経由でのみ公開）
 - なお、セットアップ時に対象サーバーの管理を容易にするため、UID 1000 の主ユーザーにはパスワードなし sudo が設定されます（不要な場合は `/etc/sudoers.d/<ユーザー>-nopasswd` を削除してください）
 
