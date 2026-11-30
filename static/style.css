@@ -245,6 +245,32 @@ body {
   max-width: 1200px;
 }
 
+body.sidebar-collapsed { --sidebar-w: 64px; }
+
+body.sidebar-collapsed .logo {
+  justify-content: center;
+  padding: 1.1rem 0;
+}
+
+body.sidebar-collapsed .logo-info,
+body.sidebar-collapsed .nav-links li span,
+body.sidebar-collapsed .btn-sidebar span { display: none; }
+
+body.sidebar-collapsed .nav-links li {
+  justify-content: center;
+  padding: 0.55rem 0;
+  margin: 1px 8px;
+}
+
+body.sidebar-collapsed .nav-links li svg { width: 18px; height: 18px; }
+
+body.sidebar-collapsed .sidebar-footer { padding: 0.5rem 0; }
+
+body.sidebar-collapsed .btn-sidebar {
+  justify-content: center;
+  padding: 0.5rem 0;
+}
+
 .tab-content { display: none; }
 .tab-content.active { display: block; }
 

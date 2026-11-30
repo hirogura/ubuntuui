@@ -39,6 +39,18 @@ document.querySelectorAll('.nav-links li').forEach(li => {
   });
 });
 
+function toggleSidebar() {
+  const collapsed = document.body.classList.toggle('sidebar-collapsed');
+  document.querySelectorAll('.nav-links li, .btn-sidebar').forEach(el => {
+    if (collapsed) {
+      const label = el.querySelector('span');
+      if (label) el.title = label.textContent.trim();
+    } else {
+      el.removeAttribute('title');
+    }
+  });
+}
+
 function switchTab(tab) {
   if (EXTERNAL_TABS.has(tab)) return;
   const target = document.getElementById(`tab-${tab}`);

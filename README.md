@@ -40,6 +40,8 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 
 ![ロゴ画像](image-ph.png)
 
+左上の ubuntu-UI ロゴをクリックすると、サイドバーをアイコン only 表示に切り替えられます (もう一度クリックで戻ります)。
+
 ### バックアップ/復元について
 
 `/iso` に保存した Clonezilla Live ISO を GRUB ループバックブートで起動する無人バックアップ/復元機能です（cloneauto等のインストールは不要）。

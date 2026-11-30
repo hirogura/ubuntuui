@@ -839,9 +839,11 @@ async def _collect_listening_ports() -> dict:
         pass
 
     ufw_active, ufw_rules = False, []
-    ufw_r = await run_cmd(_sudo("ufw status verbose"), timeout=15)
+    # 日本語ロケールでは "状態: アクティブ" と出るため LC_ALL=C で統一する
+    ufw_r = await run_cmd(_sudo("ufw status verbose"), timeout=15,
+                          extra_env={"LC_ALL": "C", "LANG": "C"})
     if ufw_r["returncode"] == 0:
-        ufw_active = "Status: active" in ufw_r["stdout"]
+        ufw_active = "Status: active" in ufw_r["stdout"] or "状態: アクティブ" in ufw_r["stdout"]
         ufw_rules = _parse_ufw_allow_rules(ufw_r["stdout"])
     ts_ports = await _ts_input_accept_ports()
     for row in rows.values():
@@ -4440,9 +4442,11 @@ async def _security_status() -> dict:
     ssh_active = svc_active["stdout"].strip() == "active" or ssh_socket_active
     ssh_enabled = svc_enabled["stdout"].strip() == "enabled" or ssh_socket_enabled
 
-    ufw_r = await run_cmd(_sudo("ufw status verbose"), timeout=15)
+    # 日本語ロケールでは "状態: アクティブ" と出るため LC_ALL=C で統一する
+    ufw_r = await run_cmd(_sudo("ufw status verbose"), timeout=15,
+                          extra_env={"LC_ALL": "C", "LANG": "C"})
     ufw_ok = ufw_r["returncode"] == 0
-    ufw_active = "Status: active" in ufw_r["stdout"] if ufw_ok else False
+    ufw_active = ("Status: active" in ufw_r["stdout"] or "状態: アクティブ" in ufw_r["stdout"]) if ufw_ok else False
     lines = ufw_r["stdout"].splitlines() if ufw_ok else []
     ssh_anywhere = any(re.match(r"^\s*22(?:\s+\(v6\))?\s+ALLOW IN\s+Anywhere", line) for line in lines)
     ssh_tailnet = any(
