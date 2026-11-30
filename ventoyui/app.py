@@ -1424,13 +1424,14 @@ def install_pkg_task(package: str):
 
 
 # ========== Windows11用設定ファイル作成 ==========
-# 下記の3コマンドと等価の処理をボタン一つで実行する。
-#   curl -LO https://raw.githubusercontent.com/hirogura/ventoy-win/main/ventoy-win.sh
-#   chmod +x ventoy-win.sh
-#   ./ventoy-win.sh
+# 同梱した scripts/ventoy-win.sh を作業ディレクトリへコピーして実行する。
+# 外部リポジトリからの取得は行わない。
+#   cp scripts/ventoy-win.sh win11/ventoy-win.sh
+#   chmod +x win11/ventoy-win.sh
+#   ./win11/ventoy-win.sh
 # スクリプトは対話式 (確認プロンプト・複数ISO時の番号選択) のため、
 # バックエンド側で stdin 応答を事前生成してパイプする。
-WIN11_SCRIPT_URL = "https://raw.githubusercontent.com/hirogura/ventoy-win/main/ventoy-win.sh"
+WIN11_SCRIPT_SRC = BASE_DIR / "scripts" / "ventoy-win.sh"
 WIN11_WORKDIR = BASE_DIR / "win11"
 # 空欄 (自動) 時に優先するISOファイル名の接頭辞 (小文字比較)。
 # Windows11 26H2 の配布名 (Windows11_Client_x64_ja-jp_26300_9457.iso 等) が対象となるようにする。
@@ -1447,7 +1448,7 @@ def win11_auto_pick(names):
 
 
 def win11_patch_auto_select(script: Path):
-    """取得直後の ventoy-win.sh の select_iso() に自動優先ロジックを追記する。
+    """コピー直後の ventoy-win.sh の select_iso() に自動優先ロジックを追記する。
 
     複数ISO時の対話選択の前に Windows11_Client_x64〜 (*.iso) があれば
     自動で採用して return する。取得スクリプトが将来変わって
@@ -1505,19 +1506,15 @@ def win11_task(iso_name: str):
     try:
         WIN11_WORKDIR.mkdir(parents=True, exist_ok=True)
         script = WIN11_WORKDIR / "ventoy-win.sh"
-        # 1. curl -LO (毎回取得し直して最新化)
-        task_log(f"$ curl -LO {WIN11_SCRIPT_URL}")
+        # 1. 同梱スクリプトを作業ディレクトリへコピー (外部取得なし)
+        task_log(f"$ cp {WIN11_SCRIPT_SRC} {script}")
         try:
-            req = urllib.request.Request(WIN11_SCRIPT_URL,
-                                         headers={"User-Agent": "Ventoy-UI"})
-            with urllib.request.urlopen(req, timeout=120) as resp, \
-                    open(script, "wb") as f:
-                shutil.copyfileobj(resp, f)
+            shutil.copyfile(WIN11_SCRIPT_SRC, script)
         except Exception as e:  # noqa: BLE001
-            task_log(f"スクリプトの取得に失敗: {e}")
+            task_log(f"同梱スクリプトのコピーに失敗: {e}")
             task_finish(1)
             return
-        task_log(f"取得完了 ({script.stat().st_size} bytes)")
+        task_log(f"コピー完了 ({script.stat().st_size} bytes)")
         # 2. chmod +x
         task_log("$ chmod +x ventoy-win.sh")
         os.chmod(script, 0o755)

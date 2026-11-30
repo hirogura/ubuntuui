@@ -31,8 +31,8 @@ GUI相当の設定をブラウザから行える。
 ## 6. Windows11用設定ファイル作成
 
 - ボタン一つで下記と等価の処理を実行
-  (`curl -LO https://raw.githubusercontent.com/hirogura/ventoy-win/main/ventoy-win.sh`
-  → `chmod +x` → `./ventoy-win.sh`、スクリプトは毎回取得し直す)
+  (`cp scripts/ventoy-win.sh win11/ventoy-win.sh` → `chmod +x` → `./win11/ventoy-win.sh`、
+  スクリプトは同梱ソースを使用し外部から取得しない)
 - `ventoy/ventoy.json` (Win11チェック回避+自動インストール) と
   `ventoy/autounattend.xml` を作成。対象はカード5でマウント中のVentoyパーティション
   (未マウント時はUSB自動検出)。スクリプトの確認プロンプトには自動で `y` と回答し、

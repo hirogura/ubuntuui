@@ -7,6 +7,7 @@ A lightweight alternative to Webmin, designed to work with Tailscale serve.
 import asyncio
 import fcntl
 import glob
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -42,7 +43,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="ubuntu-UI", version="4.0.0")
+app = FastAPI(title="ubuntu-UI", version="4.2.0")
 
 
 @app.middleware("http")
@@ -520,6 +521,118 @@ async def system_processes():
     return procs[:30]
 
 
+def _parse_ufw_allow_rules(text: str) -> list[dict]:
+    """ufw status verbose の ALLOW IN 行を LAN 判定用にパースする。"""
+    rules = []
+    for line in text.splitlines():
+        if "ALLOW IN" not in line or line.lstrip().startswith("#"):
+            continue
+        to_field = line.split("ALLOW IN", 1)[0].strip()
+        from_field = line.split("ALLOW IN", 1)[1].split("#", 1)[0].strip()
+        # "Anywhere on lxdbr0" のようなインターフェース限定は LAN (enp*) 対象外
+        if " on " in to_field:
+            continue
+        if to_field in ("Anywhere", "Anywhere (v6)"):
+            ports, proto = [(0, 65535)], "any"
+        else:
+            m = re.match(r"^([\d:,-]+)(?:/([a-z]+))?(?:\s+\([^)]*\))?$", to_field)
+            if not m:
+                continue
+            ports, proto = [], m.group(2) or "any"
+            for chunk in m.group(1).split(","):
+                if ":" in chunk:
+                    lo, hi = chunk.split(":", 1)
+                    if lo.isdigit() and hi.isdigit():
+                        ports.append((int(lo), int(hi)))
+                        continue
+                elif chunk.isdigit():
+                    ports.append((int(chunk), int(chunk)))
+                    continue
+                ports = []
+                break
+            if not ports:
+                continue
+        rules.append({"ports": ports, "proto": proto, "from": from_field})
+    return rules
+
+
+def _source_scope(from_field: str, lan_networks: list) -> str:
+    """UFW の許可元が any / LAN / Tailnet / その他 のどれかを返す。"""
+    if from_field in ("Anywhere", "Anywhere (v6)"):
+        return "any"
+    try:
+        net = ipaddress.ip_network(from_field.split()[0], strict=False)
+    except (ValueError, IndexError):
+        return "other"
+    for lan in lan_networks:
+        if net.version == lan.version and net.overlaps(lan):
+            return "lan"
+    for tailnet in TAILNET_NETWORKS:
+        if net.version == tailnet.version and net.overlaps(tailnet):
+            return "tailnet"
+    return "other"
+
+
+async def _ts_input_accept_ports() -> set:
+    """Tailscale の ts-input チェーンで Any から許可している UDP ポートを返す。"""
+    r = await run_cmd(
+        "nft list chain ip filter ts-input 2>/dev/null || iptables -S ts-input 2>/dev/null",
+        timeout=10,
+    )
+    ports = set()
+    for line in r["stdout"].splitlines():
+        if "accept" not in line or "drop" in line or "return" in line:
+            continue
+        for m in re.finditer(r"dport (\d+)", line):
+            ports.add(int(m.group(1)))
+    return ports
+
+
+TAILNET_NETWORKS = [
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+]
+
+
+def _lan_access(row: dict, ufw_active: bool, rules: list[dict], lan_networks: list,
+                ts_ports: set) -> str:
+    """待受アドレスとファイアウォールを合わせて LAN 到達性を判定する。"""
+    address, scope, port, proto = row["address"], row.get("scope", ""), row["port"], row["proto"]
+    if address in ("127.0.0.1", "::1") or address.startswith("127."):
+        return "local"
+    if scope.startswith("tailscale") or address.startswith("100.64.") \
+            or address.startswith("fd7a:115c:a1e0"):
+        return "tailnet"
+    if scope and not scope.startswith(("enp", "eth", "ens")):
+        return "limited"
+    if address not in ("0.0.0.0", "::", "*", ""):
+        try:
+            ip = ipaddress.ip_address(address)
+            if not any(ip in net for net in lan_networks):
+                return "limited"
+        except ValueError:
+            return "limited"
+    if not ufw_active:
+        return "lan"
+    # mDNS / SSDP は UFW でマルチキャスト宛のみ許可されている
+    if proto == "udp" and port in (5353, 1900):
+        return "multicast"
+    if proto == "udp" and port in ts_ports:
+        return "wan"
+    scopes = []
+    for rule in rules:
+        if rule["proto"] not in ("any", proto):
+            continue
+        if not any(lo <= port <= hi for lo, hi in rule["ports"]):
+            continue
+        scopes.append(_source_scope(rule["from"], lan_networks))
+    if any(s in ("any", "lan") for s in scopes):
+        return "lan"
+    if "tailnet" in scopes:
+        return "tailnet"
+    return "blocked"
+
+
 @app.get("/api/ports/listen")
 async def ports_listen():
     """List listening services (ss -tulnp) and their LAN accessibility."""
@@ -560,16 +673,23 @@ async def _collect_listening_ports() -> dict:
             continue
         proto = parts[0]
         addr_field = parts[local_idx]
+        scope = ""
         if addr_field.startswith("["):
             try:
                 close = addr_field.index("]")
                 host = addr_field[1:close]
-                port = addr_field[close + 1:].rpartition(":")[2]
+                tail = addr_field[close + 1:]
+                port = tail.rpartition(":")[2]
+                if "%" in tail:
+                    scope = tail.split("%", 1)[1].rpartition(":")[0]
             except ValueError:
                 continue
         else:
-            host, _, port = addr_field.rpartition(":")
-        host = host.split("%")[0]
+            host_and_scope, _, port = addr_field.rpartition(":")
+            if "%" in host_and_scope:
+                host, scope = host_and_scope.split("%", 1)
+            else:
+                host = host_and_scope
         if not port.isdigit():
             continue
 
@@ -594,7 +714,7 @@ async def _collect_listening_ports() -> dict:
                 if pid not in pids:
                     pids.append(pid)
 
-        key = (proto, host, port)
+        key = (proto, host, scope, port)
         if key in rows:
             for name in proc_names:
                 if name not in rows[key]["processes"]:
@@ -606,6 +726,7 @@ async def _collect_listening_ports() -> dict:
             rows[key] = {
                 "proto": "tcp" if proto.startswith("tcp") else "udp",
                 "address": host,
+                "scope": scope,
                 "port": int(port),
                 "processes": proc_names,
                 "pids": pids,
@@ -698,6 +819,33 @@ async def _collect_listening_ports() -> dict:
                         ips.append(entry)
     except Exception:
         pass
+
+    # LAN (ループバック / Tailscale / コンテナ用ブリッジ以外) のサブネット
+    lan_networks = []
+    try:
+        for iface, addrs in psutil.net_if_addrs().items():
+            if iface == "lo" or iface.startswith(("tailscale", "lxdbr", "virbr", "veth", "docker", "br-")):
+                continue
+            for a in addrs:
+                fam = getattr(a.family, "value", a.family)
+                if fam in (2, 10) and a.netmask:
+                    try:
+                        net = ipaddress.ip_network(f"{a.address}/{a.netmask}", strict=False)
+                        if net not in lan_networks:
+                            lan_networks.append(net)
+                    except ValueError:
+                        pass
+    except Exception:
+        pass
+
+    ufw_active, ufw_rules = False, []
+    ufw_r = await run_cmd(_sudo("ufw status verbose"), timeout=15)
+    if ufw_r["returncode"] == 0:
+        ufw_active = "Status: active" in ufw_r["stdout"]
+        ufw_rules = _parse_ufw_allow_rules(ufw_r["stdout"])
+    ts_ports = await _ts_input_accept_ports()
+    for row in rows.values():
+        row["lan_access"] = _lan_access(row, ufw_active, ufw_rules, lan_networks, ts_ports)
 
     return {"ips": ips, "ports": sorted(rows.values(), key=lambda r: r["port"]), "error": error}
 
@@ -4269,7 +4417,94 @@ async def lid_switch_set(req: Request):
                 **_lid_switch_state()}
 
 
-# --- 8.7 Bing壁紙 (1日1回 Bing の今日の画像で GNOME 壁紙を更新) ---
+# --- 8.7 セキュリティ設定 (SSH) ---
+# SSH の 22 番ポートは Tailscale のアドレス範囲からのみ許可するか、
+# サービスごと無効化する。
+SSH_TAILNET_V4 = "100.64.0.0/10"
+SSH_TAILNET_V6 = "fd7a:115c:a1e0::/48"
+
+
+async def _security_status() -> dict:
+    """SSH のサービス状態と UFW 許可状態を返す。"""
+    ssh_active = (await run_cmd("systemctl is-active ssh 2>/dev/null", timeout=10))["stdout"].strip() == "active"
+    ssh_enabled = (await run_cmd("systemctl is-enabled ssh 2>/dev/null", timeout=10))["stdout"].strip() == "enabled"
+
+    ufw_r = await run_cmd(_sudo("ufw status verbose"), timeout=15)
+    ufw_ok = ufw_r["returncode"] == 0
+    lines = ufw_r["stdout"].splitlines() if ufw_ok else []
+    ssh_anywhere = any(re.match(r"^\s*22(?:\s+\(v6\))?\s+ALLOW IN\s+Anywhere", line) for line in lines)
+    ssh_tailnet = any(
+        "ALLOW IN" in line and "22" in line
+        and (SSH_TAILNET_V4 in line or SSH_TAILNET_V6 in line)
+        for line in lines
+    )
+    return {
+        "ufw_ok": ufw_ok,
+        "ssh": {
+            "active": ssh_active,
+            "enabled": ssh_enabled,
+            "firewall_anywhere": ssh_anywhere,
+            "firewall_tailnet": ssh_tailnet,
+            "firewall": "anywhere" if ssh_anywhere else ("tailnet" if ssh_tailnet else "none"),
+        },
+    }
+
+
+@app.get("/api/system/security")
+async def security_status():
+    """セキュリティ関連設定の現在状態を返す。"""
+    return await _security_status()
+
+
+@app.post("/api/system/security/ssh-tailnet")
+async def security_ssh_tailnet():
+    """SSH (22) の UFW 許可を Tailnet 内限定に変更する。"""
+    before = await _security_status()
+    if before["ssh"]["firewall"] == "tailnet":
+        return {"success": True,
+                "message": "SSH は既に Tailnet 内限定です。", **before}
+
+    # ufw delete allow 22 は IPv4 / IPv6 の両方のルールを削除する。
+    await run_cmd(_sudo("ufw delete allow 22"), timeout=30)
+    added = []
+    for network in (SSH_TAILNET_V4, SSH_TAILNET_V6):
+        added.append(await run_cmd(
+            _sudo(f"ufw allow from {network} to any port 22 proto tcp comment 'ubuntu-ui SSH tailnet only'"),
+            timeout=30,
+        ))
+    failed = [r for r in added if r["returncode"] != 0]
+    if failed:
+        err = (failed[0]["stderr"] or failed[0]["stdout"]).strip()[:500]
+        return {"success": False, "message": f"UFW ルールの変更に失敗しました: {err}",
+                **await _security_status()}
+
+    return {"success": True,
+            "message": f"SSH を Tailnet 内 ({SSH_TAILNET_V4} / {SSH_TAILNET_V6}) 限定に変更しました。",
+            **await _security_status()}
+
+
+@app.post("/api/system/security/ssh-disable")
+async def security_ssh_disable():
+    """sshd を停止・自動起動無効化し、UFW の SSH 許可も削除する。"""
+    stopped = await run_cmd(_sudo("systemctl stop ssh"), timeout=30)
+    disabled = await run_cmd(_sudo("systemctl disable ssh"), timeout=30)
+    if stopped["returncode"] != 0 or disabled["returncode"] != 0:
+        err = (stopped["stderr"] or stopped["stdout"] or disabled["stderr"]).strip()[:500]
+        return {"success": False, "message": f"sshd の無効化に失敗しました: {err}",
+                **await _security_status()}
+
+    await run_cmd(_sudo("ufw delete allow 22"), timeout=30)
+    for network in (SSH_TAILNET_V4, SSH_TAILNET_V6):
+        await run_cmd(
+            _sudo(f"ufw delete allow from {network} to any port 22 proto tcp"),
+            timeout=30,
+        )
+    return {"success": True,
+            "message": "SSH を無効化しました (sshd 停止・自動起動無効・UFW 許可削除)。",
+            **await _security_status()}
+
+
+# --- 8.8 Bing壁紙 (1日1回 Bing の今日の画像で GNOME 壁紙を更新) ---
 # Snap 版 BingWall は動作が重いため、cron + シェルスクリプトで軽量に実現する。
 # リポジトリ同梱の bing-wallpaper.sh を /usr/local/bin へ置き、
 # /etc/cron.d/bing-wallpaper で毎日 07:30 と PC 起動時 (@reboot) に root として実行する。
