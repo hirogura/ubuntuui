@@ -139,12 +139,12 @@ tailscale up
 
 ### Ubuntu Server インストール直後なら下記で一気に（推奨）
 
-```bash
-# 1. スクリプトをダウンロード
-wget https://raw.githubusercontent.com/hirogura/ubuntuui/main/ubsv.sh
+`ubsv.sh` を一時ファイルにダウンロードして実行します。実行後に一時ファイルを削除するので、作業ディレクトリに古いスクリプトは残りません (cachy-UI と同じ方式)。
 
-# 2. 実行
-bash ubsv.sh
+```bash
+curl -fsSL -o /tmp/ubuntuui-install.sh https://raw.githubusercontent.com/hirogura/ubuntuui/main/ubsv.sh
+bash /tmp/ubuntuui-install.sh
+rm -f /tmp/ubuntuui-install.sh
 ```
 
 `ubsv.sh` は以下を自動で実行します:
