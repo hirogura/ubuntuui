@@ -20,7 +20,18 @@ YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-APP_DIR="/opt/ubuntuui"
+PRIMARY_USER=$(getent passwd 1000 | cut -d: -f1 2>/dev/null || echo "")
+if [[ -z "$PRIMARY_USER" && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+  PRIMARY_USER="$SUDO_USER"
+fi
+if [[ -n "$PRIMARY_USER" ]]; then
+  TARGET_HOME=$(getent passwd "$PRIMARY_USER" | cut -d: -f6)
+else
+  TARGET_HOME="${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}"
+  TARGET_HOME="${TARGET_HOME:-$HOME}"
+fi
+WORKSPACE_DIR="$TARGET_HOME/workspace/ubuntuui"
+APP_DIR="$WORKSPACE_DIR/ubuntuui-main"
 APP_USER="ubuntuui"
 SUDOERS_FILE="/etc/sudoers.d/ubuntuui-systemctl"
 SERVICE_FILE="/etc/systemd/system/ubuntuui.service"
@@ -85,6 +96,12 @@ fi
 if [[ -d "$APP_DIR" ]]; then
   log "Removing application directory ($APP_DIR)..."
   rm -rf "$APP_DIR"
+fi
+
+# 旧インストール先 (/opt/ubuntuui) が残っていれば削除する
+if [[ -d /opt/ubuntuui ]]; then
+  log "Removing legacy application directory (/opt/ubuntuui)..."
+  rm -rf /opt/ubuntuui
 fi
 
 # --- Remove user ---

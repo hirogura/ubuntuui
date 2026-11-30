@@ -32,15 +32,15 @@ sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/hirogura/selfex/mai
 ```bash
 # 1. リポジトリをクローン
 git clone https://github.com/hirogura/selfex.git /tmp/selfex
-sudo rsync -a /tmp/selfex/ /opt/selfex/
+sudo rsync -a /tmp/selfex/ ~/workspace/selfex/selfex-main/
 rm -rf /tmp/selfex
 
 # 2. 設定を編集 (必要に応じて)
-# /opt/selfex/server/server.js の PORT, ROOT_DIR を編集
+# ~/workspace/selfex/selfex-main/server/server.js の PORT, ROOT_DIR を編集
 # フロントの表示ルートは /api/config から取得するため app.js の書き換えは不要
 
 # 3. npm 依存関係をインストール
-cd /opt/selfex/server
+cd ~/workspace/selfex/selfex-main/server
 npm install --omit=dev
 
 # 4. systemd サービスをセットアップ
@@ -51,7 +51,7 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/selfex/server
+WorkingDirectory=~/workspace/selfex/selfex-main/server
 ExecStart=/usr/bin/node server.js
 Restart=always
 RestartSec=5
@@ -155,7 +155,7 @@ sudo rm /etc/systemd/system/selfex.service
 sudo systemctl daemon-reload
 
 # 3. インストールディレクトリを削除
-sudo rm -rf /opt/selfex
+sudo rm -rf ~/workspace/selfex/selfex-main
 
 # 4. Tailscale Serve の設定を解除
 tailscale serve --https=3362 off

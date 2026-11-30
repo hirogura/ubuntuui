@@ -81,10 +81,25 @@ else
 fi
 
 sudo apt install -y git
-if [[ ! -d ubuntuui ]]; then
-  sudo git clone https://github.com/hirogura/ubuntuui.git
-else
-  echo "[info] ./ubuntuui already exists, skipping clone"
+
+# インストール先はプライマリユーザーの workspace 配下に統一する
+PRIMARY_USER=$(getent passwd 1000 | cut -d: -f1 2>/dev/null || echo "")
+if [[ -z "$PRIMARY_USER" && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+  PRIMARY_USER="$SUDO_USER"
 fi
-cd ubuntuui
+if [[ -n "$PRIMARY_USER" ]]; then
+  TARGET_HOME=$(getent passwd "$PRIMARY_USER" | cut -d: -f6)
+else
+  TARGET_HOME="${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}"
+  TARGET_HOME="${TARGET_HOME:-$HOME}"
+fi
+APP_DIR="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main"
+
+if [[ ! -d "$APP_DIR/.git" ]]; then
+  mkdir -p "$TARGET_HOME/workspace/ubuntuui"
+  sudo git clone https://github.com/hirogura/ubuntuui.git "$APP_DIR"
+else
+  echo "[info] $APP_DIR already exists, skipping clone"
+fi
+cd "$APP_DIR"
 sudo bash setup.sh

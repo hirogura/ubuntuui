@@ -15,7 +15,7 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 
-SRC="/opt/ubuntuui/easylxd"
+SRC="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main/easylxd"
 NEW_DEST="$TARGET_HOME/workspace/easylxd/easylxd-main"
 LEGACY_DEST="/opt/easy-lxd"
 

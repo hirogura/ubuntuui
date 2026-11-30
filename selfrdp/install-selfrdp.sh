@@ -162,13 +162,18 @@ log "IronRDP WASM クライアントを配置します"
 [[ -f "$SR_APP_DIR/iron-assets/index.html" ]] || die "iron-assets が見つかりません"
 chmod 0755 "$SR_APP_DIR/build-ironrdp.sh"
 
-# ------------------------------------------ 接続先データ (ワークスペース外)
+# ------------------------------------------ 接続先データ (workspace 配下・root のみ読み書き)
 log "接続先データディレクトリを用意します"
-mkdir -p -m 0700 /opt/selfrdp-data
-chmod 0700 /opt/selfrdp-data
-if [[ ! -f /opt/selfrdp-data/profiles.json ]]; then
-  printf '{"profiles":[]}\n' > /opt/selfrdp-data/profiles.json
-  chmod 0600 /opt/selfrdp-data/profiles.json
+SR_DATA_DIR="${SR_DATA_DIR:-$(dirname "$SR_APP_DIR")/selfrdp-data}"
+mkdir -p -m 0700 "$SR_DATA_DIR"
+chmod 0700 "$SR_DATA_DIR"
+if [[ -z "$(ls -A "$SR_DATA_DIR" 2>/dev/null)" && -d /opt/selfrdp-data ]]; then
+  log "旧 /opt/selfrdp-data のデータを $SR_DATA_DIR へ移行します"
+  cp -a /opt/selfrdp-data/. "$SR_DATA_DIR/" || true
+fi
+if [[ ! -f "$SR_DATA_DIR/profiles.json" ]]; then
+  printf '{"profiles":[]}\n' > "$SR_DATA_DIR/profiles.json"
+  chmod 0600 "$SR_DATA_DIR/profiles.json"
 fi
 
 # ------------------------------------------ selfRDP 制御画面 / API / プロキシ
@@ -191,6 +196,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=$SR_APP_DIR
 Environment=SELFRDP_API_PORT=$SR_API_PORT
+Environment=SELFRDP_DATA_DIR=$SR_DATA_DIR
 ExecStart=/usr/bin/python3 $SR_APP_DIR/selfrdp-control.py
 Restart=always
 RestartSec=3
@@ -199,8 +205,9 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
-# nginx 設定はリポジトリのファイルを symlink で参照 (git pull がそのまま反映される)
-ln -sfn "$SR_APP_DIR/selfrdp-nginx.conf" /etc/nginx/conf.d/selfrdp.conf
+# nginx 設定はテンプレートの配置先プレースホルダを実際のパスに置き換えて生成する
+sed "s|__SELFRDP_DIR__|$SR_APP_DIR|g" "$SR_APP_DIR/selfrdp-nginx.conf" \
+  > /etc/nginx/conf.d/selfrdp.conf
 nginx -t
 
 systemctl daemon-reload

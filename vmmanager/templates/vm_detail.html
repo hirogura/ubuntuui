@@ -1057,7 +1057,7 @@ function setSingleGpu(enable) {
         } else {
             let m = enable ? '有効化しました' : '無効化しました';
             if (d.details && d.details.length) m += '\n' + d.details.join('\n');
-            if (d.needs_reboot) m += '\nホスト再起動が必要です。/opt/vm-gpu.md に記録済みです。';
+            if (d.needs_reboot) m += '\nホスト再起動が必要です。作業記録 (vmmanager/vm-gpu.md) に記録済みです。';
             alert(m);
         }
         loadSingleGpu();

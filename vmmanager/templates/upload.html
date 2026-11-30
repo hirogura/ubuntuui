@@ -222,7 +222,7 @@ function pollDlStatus() {
             const total = s.total ?? -1;
             if (s.running) {
                 el.textContent = 'ダウンロード中: ' + s.filename;
-                // /opt/ventoy-ui と同様の進捗バー表示
+                // Ventoy-UI と同様の進捗バー表示
                 wrap.style.display = 'block';
                 if (total > 0) {
                     const pct = Math.min(100, received / total * 100);

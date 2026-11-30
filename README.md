@@ -1,7 +1,13 @@
 # ubuntu-UI
 
-Webベースのサーバー管理ツール (現在のバージョン: **v.4.2.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール (現在のバージョン: **v.4.3.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべてこのリポジトリに同梱しています。
+
+## v4.3.0 の主な変更点
+
+- ubuntu-UI 本体のインストール先を `/opt/ubuntuui` から **`~/workspace/ubuntuui/ubuntuui-main`** に変更しました。個人情報などのデータは `~/workspace/ubuntuui/ubuntuui-data` に保存します。
+- 同梱アプリ (selfcode / VM Manager / Easy LXD / SelfRDP / Ventoy-UI / Disk Manager) が利用するデータ置き場も、すべて `~/workspace` 配下に統一しました。
+- 既存環境の `/opt` に残っているデータは新置き場へ自動移行し、旧パスは後方互換の検出・移行元としてのみ扱います。
 
 ## v4.2.0 の主な変更点
 
@@ -66,7 +72,7 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 
 ### リモート操作 (SelfRDP 内蔵) について
 
-- 同梱の [SelfRDP](selfrdp/) ソースの IronRDP (Rust → WebAssembly) クライアントと Devolutions Gateway を `/opt/selfrdp` に導入します。インストールは [install-selfrdp-ubuntu.sh](install-selfrdp-ubuntu.sh) が同梱ソースから行い、未導入時に画面の「インストール」ボタンからターミナルで実行されます。Gateway 本体のバイナリのみ公式リリースから取得します。
+- 同梱の [SelfRDP](selfrdp/) ソースの IronRDP (Rust → WebAssembly) クライアントと Devolutions Gateway を `~/workspace/selfrdp/selfrdp-main` に導入します。インストールは [install-selfrdp-ubuntu.sh](install-selfrdp-ubuntu.sh) が同梱ソースから行い、未導入時に画面の「インストール」ボタンからターミナルで実行されます。Gateway 本体のバイナリのみ公式リリースから取得します。
 - 接続先は **この PC の 127.0.0.1:3389 固定**です。ホスト名や接続方式は UI に出しません (方式は自動判定、描画は軽量化固定)。表示サイズは「縮小して全体表示」(既定・比率維持で拡大なし) / 「ウィンドウに合わせる」 / 「原寸大」から選べます。解像度・表示サイズの選択はブラウザ内に保持されます。
 - ユーザー名とパスワードはこの PC のログイン情報 (KRDP の認証) です。パスワード欄は任意ですが、KRDP が認証を要求する環境では正しいパスワードが必要です。誤ると `disconnect provider ultimatum` (認証失敗) で切断されます。
 - 「パスワードを保存」をチェックすると、**認証成功後だけ**ブラウザの localStorage に保持します。git リポジトリやサーバー上のファイルには保存しないため `git push` 対象外です (チェックを外して接続すると保存分は削除されます)。
@@ -93,10 +99,22 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 | selfEx | `selfex/` | `~/workspace/selfex/selfex-main` | 3362 | 右ペイン (`/selfex/` プロキシ) |
 | VM Manager | `vmmanager/` | `~/workspace/vmmanager/vmmanager-main` | 8090 | 右ペイン (`/vmmanager/` プロキシ、noVNC 同梱) |
 | Easy LXD | `easylxd/` | `~/workspace/easylxd/easylxd-main` | 3329 | 右ペイン (`/easylxd/` プロキシ) |
-| SelfRDP | `selfrdp/` | `/opt/selfrdp` | 7171 / 7172 (ループバックのみ) | 「リモート操作」タブに内蔵 |
-| Ventoy-UI | `ventoyui/` | `/opt/ventoy-ui` | 3363 | 別タブ (Tailscale Serve) |
+| SelfRDP | `selfrdp/` | `~/workspace/selfrdp/selfrdp-main` | 7171 / 7172 (ループバックのみ) | 「リモート操作」タブに内蔵 |
+| Ventoy-UI | `ventoyui/` | `~/workspace/ventoyui/ventoyui-main` | 3363 | 別タブ (Tailscale Serve) |
 
-旧インストール先 (`/opt/lxd-data/selfcode` / `/opt/diskmanager` / `/opt/selfex` / `/opt/vm-manage` / `/opt/easy-lxd`) もインストール済みとして扱います。
+データ置き場もすべて `~/workspace` 配下に統一しています。
+
+| 用途 | 置き場 |
+|------|--------|
+| ubuntu-UI の個人情報データ (fleet pins など) | `~/workspace/ubuntuui/ubuntuui-data/` |
+| selfcode の設定・メモ・beacon データ | `~/workspace/selfcode/data/` |
+| LXD 共有データ (コンテナへマウント) | `~/workspace/lxd-data/` |
+| LXD ストレージプール | `~/workspace/easylxd/lxd-pool/` (既存環境は旧 `/opt/lxd-pool` を LXD が参照し続けるため、互換パスとして配置) |
+| libvirt の default プール | `~/workspace/vmmanager/vm/` |
+| SelfRDP の接続先プロファイル | `~/workspace/selfrdp/selfrdp-data/` |
+| Ventoy ダウンロード先 | `~/workspace/ventoyui/ventoy/` |
+
+旧インストール先 (`/opt/lxd-data/selfcode` / `/opt/diskmanager` / `/opt/selfex` / `/opt/vm-manage` / `/opt/easy-lxd` / `/opt/selfrdp` / `/opt/ventoy-ui`) もインストール済みとして扱い、旧データがある環境では自動的に新置き場へ移行します。
 
 **更新の流れ**: このリポジトリのソースを修正してコミット → 各環境で `git pull` → `sudo bash setup.sh` (または UI のセルフアップデート) を実行すると、同梱ソースがインストール先へ自動同期され、各サービスが再起動します。個別に反映したい場合は各タブの「アップデート」ボタン (`sync-*.sh`) を使ってください。`node_modules` / `venv` / `logs` / 生成された設定・シークレットは保持され、外部リポジトリへの取得は行いません。
 
@@ -158,7 +176,7 @@ sudo bash setup.sh --no-restart     # デプロイのみ行い、再起動は手
 1. 依存パッケージ（Python 3 / venv / git / NetworkManager / iw / wpasupplicant）のインストール
 2. `ubuntuui` ユーザーの作成
 3. sudoers の設定 (systemctl / apt / dpkg / reboot / poweroff / nmcli / iw 等のコマンドをパスワードなしで実行可能。ターミナル利用のためUID 1000の主ユーザーにも設定)
-4. GitHub からリポジトリを取得して `/opt/ubuntuui` にデプロイ（既存環境は `git reset --hard` で更新）
+4. GitHub からリポジトリを取得して `~/workspace/ubuntuui/ubuntuui-main` にデプロイ（既存環境は `git reset --hard` で更新）
 5. Python 仮想環境の作成と依存パッケージのインストール
 6. systemd サービス (`ubuntuui.service`) の作成・起動
 7. 同梱アプリのソースをインストール先へ同期 (インストール済みのものだけ)
@@ -186,7 +204,7 @@ sudo bash uninstall.sh
 
 - systemd サービス (ubuntuui.service)
 - sudoers 設定 (/etc/sudoers.d/ubuntuui-systemctl と主ユーザーの -nopasswd 設定)
-- アプリケーション (/opt/ubuntuui)
+- アプリケーション (`~/workspace/ubuntuui/ubuntuui-main` と旧 `/opt/ubuntuui`)
 - ubuntuui ユーザー
 - Tailscale serve 設定 (HTTPS:3355)
 

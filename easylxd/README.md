@@ -25,7 +25,7 @@ LXD インスタンスをブラウザから管理するための Web UI です�
   - **Tailscale**: インストール後、authkey で認証。authkey を指定しない場合は通常の `tailscale up`（ログイン URL をブラウザで開く）で認証
     - 認証に失敗した場合、作成中に「別の authkey / 通常の tailscale up / スキップ」を対話で選択できます
   - **Docker**: `security.nesting` と syscall intercept を設定し、Docker と `/opt/docker` を用意
-  - **/opt/lxd-data マウント**: ホストの共有ディレクトリを UID/GID 1000 でマウント
+  - **~/workspace/lxd-data マウント**: ホストの共有ディレクトリを UID/GID 1000 でマウント
   - **スナップショット「TailscaleOK」を作成**: 停止 → スナップショット作成 → 起動まで自動で実行
 - 作成の進捗はリアルタイムログ（SSE）で表示されます
 
@@ -62,7 +62,7 @@ LXD インスタンスをブラウザから管理するための Web UI です�
 2. 「インストール」でコンテナ内にインストールスクリプトを実行（進捗はリアルタイムログで表示）
 3. インストール済みになると、Tailnet の MagicDNS 名を使った URL の「起動」リンクに変わります
 
-インストール済み判定はコンテナ内の systemd ユニットを基準にしているため、`/opt/lxd-data` 配下にインストールされるアプリ（selfmark / SPW）もスナップショット復元後に正しく判定されます。また、「解除」は登録情報のみを削除し、アプリ本体は削除しません。
+インストール済み判定はコンテナ内の systemd ユニットを基準にしているため、`~/workspace/lxd-data` 配下にインストールされるアプリ（selfmark / SPW）もスナップショット復元後に正しく判定されます。また、「解除」は登録情報のみを削除し、アプリ本体は削除しません。
 
 | アプリ | 公開ポート |
 |--------|-----------|
@@ -89,13 +89,13 @@ LXD インスタンスをブラウザから管理するための Web UI です�
 アプリ一覧の下の KonomiTV ブロックで、以下の順にセットアップします。
 
 1. **px4_drvインストール**: `~/dtv` にリポジトリを取得し、ホスト OS に合ったスクリプト（CachyOS / Arch は `tuner-lxd-cachyos.sh`、Ubuntu / Debian は `tuner-lxd.sh`）のドライバ部分のみをホスト上で実行します
-2. **コンテナ作成**: `ubuntu:26.04` のコンテナを作成し、/opt/lxd-data マウント、ID マッピング、Tailscale を設定します。authkey 使用・「TailscaleOK」スナップショット・USB チューナーのパススルー・「TunerOK」スナップショットをそれぞれ指定できます
+2. **コンテナ作成**: `ubuntu:26.04` のコンテナを作成し、~/workspace/lxd-data マウント、ID マッピング、Tailscale を設定します。authkey 使用・「TailscaleOK」スナップショット・USB チューナーのパススルー・「TunerOK」スナップショットをそれぞれ指定できます
 3. **アプリインストール**: コンテナ内で `install-mirakc-edcb-konomitv.sh` を実行します。B-CAS キー入力などの対話操作が必要なためターミナルが開きます（スクリプトが無い場合は自動ダウンロード）
 4. **DTV管理**: DTV 管理ダッシュボードをコンテナ内にインストールし、ポート 80 で HTTP 公開します。インストール後は MagicDNS 名へのリンクに変わります
 
 その他、以下の操作が可能です。
 
-- **バックアップをインポート**: `konomitv-backup-日付.tar.gz` を `/opt/lxd-data/konomitv-backup` に展開します（既存バックアップは上書き）
+- **バックアップをインポート**: `konomitv-backup-日付.tar.gz` を `~/workspace/lxd-data/konomitv-backup` に展開します（既存バックアップは上書き）
 - **対象コンテナ変更**: 「TunerOK」スナップショットから復元した既存コンテナなどを、KonomiTV セットアップの対象に切り替えます
 
 CachyOS 環境の詳細は [KONOMITV-CACHYOS.md](KONOMITV-CACHYOS.md) を参照してください。
@@ -148,10 +148,10 @@ chmod +x /tmp/lxd-setup.sh
 - `lxd init --minimal` による初期化
 - `lxdbr0` の作成、default プロファイルへの `eth0` 割り当て、IP 転送の有効化
   （ufw / firewalld を使っている場合は lxdbr0 の転送を許可）
-- Btrfs 環境のみ: `/opt/lxd-pool`・`/opt/lxd-data` を独立サブボリュームとして事前作成
+- Btrfs 環境のみ: `~/workspace/easylxd/lxd-pool`・`~/workspace/lxd-data` を独立サブボリュームとして事前作成
   （snapper のシステムスナップショットから除外するため。非Btrfs 環境や
   空でない既存ディレクトリでは何もしない）
-- ストレージプールを `/opt/lxd-pool` に変更
+- ストレージプールを `~/workspace/easylxd/lxd-pool` に変更
   （Btrfs 上では `btrfs` ドライバー、それ以外は `dir` ドライバー）
 - 実行ユーザーを `lxd` グループに追加
 
@@ -183,7 +183,7 @@ sudo /tmp/install-easylxd1.sh
 === インストール完了 ===
   Node:  /usr/bin/node (v20.11.0)
   URL:   https://<マシン名>.ts.net:3329  (Tailnet内のみ)
-  Dir:   /opt/easy-lxd
+  Dir:   ~/workspace/easylxd/easylxd-main
 ```
 
 ---
@@ -213,10 +213,10 @@ LAN やインターネットには公開されません。
 
 | 項目 | 場所 |
 |------|------|
-| アプリ本体（サーバー + Web UI） | `/opt/easy-lxd/` |
-| npm 依存パッケージ | `/opt/easy-lxd/node_modules/` |
-| データ共有ディレクトリ（コンテナへマウント） | `/opt/lxd-data/` |
-| アプリ登録情報・KonomiTV 対象コンテナ | `/opt/easy-lxd/apps.json`, `/opt/easy-lxd/dtv.json` |
+| アプリ本体（サーバー + Web UI） | `~/workspace/easylxd/easylxd-main/` |
+| npm 依存パッケージ | `~/workspace/easylxd/easylxd-main/node_modules/` |
+| データ共有ディレクトリ（コンテナへマウント） | `~/workspace/lxd-data/` |
+| アプリ登録情報・KonomiTV 対象コンテナ | `~/workspace/easylxd/easylxd-main/apps.json`, `~/workspace/easylxd/easylxd-main/dtv.json` |
 | systemd サービス | `/etc/systemd/system/easy-lxd.service` |
 
 ---
@@ -250,10 +250,10 @@ systemctl stop easy-lxd
 systemctl disable easy-lxd
 rm /etc/systemd/system/easy-lxd.service
 systemctl daemon-reload
-rm -rf /opt/easy-lxd
+rm -rf ~/workspace/easylxd/easylxd-main
 ```
 
-> 注意: `/opt/lxd-data` はコンテナと共有しているデータのため、削除しません。
+> 注意: `~/workspace/lxd-data` はコンテナと共有しているデータのため、削除しません。
 
 ---
 
@@ -268,12 +268,12 @@ rm -rf /opt/easy-lxd
 
 ## 補足
 
-### /opt/lxd-data について
+### ~/workspace/lxd-data について
 
-インスタンス作成時に「/opt/lxd-data マウント」を有効にすると、
-コンテナ内の `/opt/lxd-data` にホストの `/opt/lxd-data` がマウントされ、
+インスタンス作成時に「~/workspace/lxd-data マウント」を有効にすると、
+コンテナ内の `~/workspace/lxd-data` にホストの `~/workspace/lxd-data` がマウントされ、
 UID/GID 1000 で共有されます。KonomiTV のバックアップは
-`/opt/lxd-data/konomitv-backup` に保存されます。
+`~/workspace/lxd-data/konomitv-backup` に保存されます。
 
 ## ライセンス
 

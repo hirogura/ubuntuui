@@ -28,6 +28,22 @@ def apply_no_cache(response):
 LIBVIRT_URI = "qemu:///system"
 
 
+# --- インストール先・データ置き場はプライマリユーザーの workspace 配下に統一する ---
+# systemd サービスは root で動くことがあるため $HOME ではなく uid 1000 のホームを解決する。
+def _primary_home():
+    try:
+        import pwd
+        return pwd.getpwuid(1000).pw_dir
+    except (KeyError, ImportError):
+        return os.path.expanduser("~")
+
+
+PRIMARY_HOME = os.environ.get("CACHY_PRIMARY_HOME") or _primary_home()
+WORKSPACE = os.environ.get("CACHY_WORKSPACE") or os.path.join(PRIMARY_HOME, "workspace")
+APP_DIR = os.environ.get("VMMANAGER_DIR") or os.path.join(WORKSPACE, "vmmanager", "vmmanager-main")
+VM_DIR = os.environ.get("VMMANAGER_VM_DIR") or os.path.join(WORKSPACE, "vmmanager", "vm")
+
+
 # ============================================================
 # ディストリビューション差異の吸収 (Debian/Ubuntu <-> Arch/CachyOS)
 # 実行時に /etc/os-release 等から判別し、パス・権限・seclabel を切替える。
@@ -482,7 +498,7 @@ def _fix_vol_perms(path):
 NOVNC_CANDIDATES = [
     "/usr/share/novnc",
     "/usr/share/webapps/novnc",
-    "/opt/vm-manage/novnc",
+    os.path.join(APP_DIR, "novnc"),
 ]
 
 
@@ -1659,7 +1675,7 @@ def vm_action(name):
                 try:
                     import subprocess, tempfile
                     if not disk_path.startswith("/"):
-                        pool_path = "/opt/vm"
+                        pool_path = VM_DIR
                         try:
                             vol = conn.storagePoolLookupByName("default").storageVolLookupByName(disk_path)
                             pool_path = os.path.dirname(vol.path())
@@ -1988,7 +2004,7 @@ def vm_create():
                     ffmt = dc.get("driver_type", "qcow2")
                     if fpath and fsize:
                         if not fpath.startswith("/"):
-                            pool_dir = "/opt/vm"
+                            pool_dir = VM_DIR
                             _conn = None
                             try:
                                 _conn = get_conn()
@@ -3685,7 +3701,7 @@ def image_to_disk():
 
 def _default_pool_dir():
     conn = get_conn()
-    pool_dir = "/opt/vm"
+    pool_dir = VM_DIR
     try:
         pool = conn.storagePoolLookupByName("default")
         pool.refresh(0)
@@ -3838,7 +3854,7 @@ def api_download_iso():
     with _download_lock:
         if _download_state["running"]:
             return jsonify({"error": "ダウンロードが既に実行中です"}), 409
-        # /opt/ventoy-ui と同様に、事前の HEAD で総サイズを取得して進捗バーに使う。
+        # Ventoy-UI と同様に、事前の HEAD で総サイズを取得して進捗バーに使う。
         # 取得失敗時は -1 (不明) のままダウンロードを開始する。
         total = -1
         try:
@@ -4036,9 +4052,9 @@ def api_image_to_disk_write():
     return jsonify({"success": True, "output": output})
 
 
-_IMG_MOUNT_DIR = "/opt/vm/mnt-img"
-_IMG_MOUNT_PREFIX = "/opt/vm/mnt-img"
-_IMG_MOUNT_STATE = "/opt/vm/.img-mount-state.json"
+_IMG_MOUNT_DIR = os.path.join(VM_DIR, "mnt-img")
+_IMG_MOUNT_PREFIX = _IMG_MOUNT_DIR
+_IMG_MOUNT_STATE = os.path.join(VM_DIR, ".img-mount-state.json")
 
 
 def _img_mount_state():
@@ -4086,7 +4102,7 @@ def _img_mount_fs_info(path):
 
 
 def _img_mount_points():
-    """Return the list of currently mounted /opt/vm/mnt-img* paths."""
+    """Return the list of currently mounted mnt-img* paths under VM_DIR."""
     mounts = []
     try:
         with open("/proc/mounts", encoding="utf-8") as f:
@@ -4260,7 +4276,7 @@ def api_image_to_mount_mount():
     if _img_mount_state():
         return jsonify({"error": "すでにイメージがマウントされています。先にアンマウントしてください。"}), 400
     if _img_mount_points():
-        return jsonify({"error": "既に /opt/vm/mnt-img* がマウント中です。先にアンマウントしてください。"}), 400
+        return jsonify({"error": f"既に {_IMG_MOUNT_DIR}* がマウント中です。先にアンマウントしてください。"}), 400
 
     os.makedirs(_IMG_MOUNT_DIR, exist_ok=True)
 
@@ -4466,19 +4482,19 @@ def api_image_to_mount_unmount():
 #     フレームバッファ/VTconsole/DM を剥がして vfio-pci にバインド
 #  5. VM定義に GPU hostdev を追加 (managed='yes')
 # kernel cmdline / initramfs 変更時はホスト再起動が必要。
-# 作業内容は /opt/vm-gpu.md に記録する。
+# 作業内容は workspace/vmmanager/vm-gpu.md に記録する。
 # ============================================================
 import glob as _glob
 import json as _json
 import re as _re
 import shutil as _shutil
 
-SINGLE_GPU_STATE_FILE = "/opt/vm-manage/single_gpu.json"
-SINGLE_GPU_LOG_FILE = "/opt/vm-gpu.md"
+SINGLE_GPU_STATE_FILE = os.path.join(APP_DIR, "single_gpu.json")
+SINGLE_GPU_LOG_FILE = os.path.join(WORKSPACE, "vmmanager", "vm-gpu.md")
 
 
 def _single_gpu_log(message):
-    """作業内容を /opt/vm-gpu.md に追記する (再起動前の記録用)。"""
+    """作業内容を SINGLE_GPU_LOG_FILE に追記する (再起動前の記録用)。"""
     import datetime
     try:
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

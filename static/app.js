@@ -1965,9 +1965,9 @@ function installSelfex() {
       + '・処理はターミナルで実行されるため、進捗やエラーをその場で確認できます\n'
       + '・完了後に selfEx タブの「更新」を押してください')) return;
   const cmd = 'sudo env '
-      + 'SELFEX_LOCAL_SRC="/opt/ubuntuui/selfex" '
+      + 'SELFEX_LOCAL_SRC="$HOME/workspace/ubuntuui/ubuntuui-main/selfex" '
       + 'SELFEX_SKIP_SERVE=1 '
-      + 'bash "/opt/ubuntuui/selfex/install-selfex1.sh"';
+      + 'bash "$HOME/workspace/ubuntuui/ubuntuui-main/selfex/install-selfex1.sh"';
   sendToTerminal(cmd, 'selfEx のインストールをターミナルで実行します。エラーが出た場合はその場で対応してください。');
 }
 
@@ -1975,7 +1975,7 @@ function updateSelfex() {
   if (!confirm('このリポジトリに同梱された selfEx ソースをインストール先へ反映しますか？\n\n'
       + '・server.js (起動時に生成) / node_modules は保持されます\n'
       + '・反映後に selfex サービスを再起動します')) return;
-  const cmd = 'sudo bash "/opt/ubuntuui/sync-selfex.sh"';
+  const cmd = 'sudo bash "$HOME/workspace/ubuntuui/ubuntuui-main/sync-selfex.sh"';
   sendToTerminal(cmd, 'selfEx のソースを反映します。完了後に selfEx タブの「更新」を押してください。');
 }
 
@@ -2041,9 +2041,9 @@ function installSelfcode() {
       + '・公開ポートは追加せず、ubuntu-UI と同じポートで利用します\n'
       + '・処理はターミナルで実行されるため、進捗やエラーをその場で確認できます\n'
       + '・完了後に selfcode タブの「更新」を押してください')) return;
-  const cmd = 'SELFCODE_LOCAL_SRC="/opt/ubuntuui/selfcode" '
+  const cmd = 'SELFCODE_LOCAL_SRC="$HOME/workspace/ubuntuui/ubuntuui-main/selfcode" '
       + 'SELFCODE_SKIP_SERVE=1 '
-      + 'bash "/opt/ubuntuui/selfcode/install-selfcode.sh"';
+      + 'bash "$HOME/workspace/ubuntuui/ubuntuui-main/selfcode/install-selfcode.sh"';
   sendToTerminal(cmd, 'selfcode のインストールをターミナルで実行します。エラーが出た場合はその場で対応してください。');
 }
 
@@ -2051,7 +2051,7 @@ function updateSelfcode() {
   if (!confirm('このリポジトリに同梱された selfcode ソースをインストール先へ反映しますか？\n\n'
       + '・node_modules / 設定データは保持されます\n'
       + '・反映後に selfcode サービスを再起動します')) return;
-  const cmd = 'sudo bash "/opt/ubuntuui/sync-selfcode.sh"';
+  const cmd = 'sudo bash "$HOME/workspace/ubuntuui/ubuntuui-main/sync-selfcode.sh"';
   sendToTerminal(cmd, 'selfcode のソースを反映します。完了後に selfcode タブの「更新」を押してください。');
 }
 
@@ -2117,9 +2117,9 @@ function installEasyLXD() {
       + '・処理はターミナルで実行されるため、進捗やエラーをその場で確認できます\n'
       + '・完了後に Easy LXD タブの「更新」を押してください')) return;
   const cmd = 'sudo env '
-      + 'EASYLXD_LOCAL_SRC="/opt/ubuntuui/easylxd" '
+      + 'EASYLXD_LOCAL_SRC="$HOME/workspace/ubuntuui/ubuntuui-main/easylxd" '
       + 'EASYLXD_SKIP_SERVE=1 '
-      + 'bash "/opt/ubuntuui/easylxd/install-easylxd1.sh"';
+      + 'bash "$HOME/workspace/ubuntuui/ubuntuui-main/easylxd/install-easylxd1.sh"';
   sendToTerminal(cmd, 'Easy LXD のインストールをターミナルで実行します。エラーが出た場合はその場で対応してください。');
 }
 
@@ -2127,7 +2127,7 @@ function updateEasyLXD() {
   if (!confirm('このリポジトリに同梱された Easy LXD ソースをインストール先へ反映しますか？\n\n'
       + '・node_modules は保持されます\n'
       + '・反映後に easy-lxd サービスを再起動します')) return;
-  const cmd = 'sudo bash "/opt/ubuntuui/sync-easylxd.sh"';
+  const cmd = 'sudo bash "$HOME/workspace/ubuntuui/ubuntuui-main/sync-easylxd.sh"';
   sendToTerminal(cmd, 'Easy LXD のソースを反映します。完了後に Easy LXD タブの「更新」を押してください。');
 }
 
@@ -2193,9 +2193,9 @@ function installVMManager() {
       + '・処理はターミナルで実行されるため、進捗やエラーをその場で確認できます\n'
       + '・完了後に VM Manager タブの「更新」を押してください')) return;
   const cmd = 'sudo env '
-      + 'VMMANAGER_LOCAL_SRC="/opt/ubuntuui/vmmanager" '
+      + 'VMMANAGER_LOCAL_SRC="$HOME/workspace/ubuntuui/ubuntuui-main/vmmanager" '
       + 'VMMANAGER_SKIP_SERVE=1 '
-      + 'bash "/opt/ubuntuui/vmmanager/install-vmmanager.sh"';
+      + 'bash "$HOME/workspace/ubuntuui/ubuntuui-main/vmmanager/install-vmmanager.sh"';
   sendToTerminal(cmd, 'VM Manager のインストールをターミナルで実行します。エラーが出た場合はその場で対応してください。');
 }
 
@@ -2203,7 +2203,7 @@ function updateVMManager() {
   if (!confirm('このリポジトリに同梱された VM Manager ソースをインストール先へ反映しますか？\n\n'
       + '・venv / 生成された設定ファイルは保持されます\n'
       + '・反映後に vm-manage サービスを再起動します')) return;
-  const cmd = 'sudo bash "/opt/ubuntuui/sync-vmmanager.sh"';
+  const cmd = 'sudo bash "$HOME/workspace/ubuntuui/ubuntuui-main/sync-vmmanager.sh"';
   sendToTerminal(cmd, 'VM Manager のソースを反映します。完了後に VM Manager タブの「更新」を押してください。');
 }
 
@@ -2401,7 +2401,7 @@ function installRemoteDesktop() {
       + '・Tailscale Serve の公開ポートは作らず、ubuntu-UI (3355) 経由だけで利用します\n'
       + '・処理はターミナルで実行されます。完了後に「更新」を押してください。')) return;
   sendToTerminal(
-    'sudo bash /opt/ubuntuui/install-selfrdp-ubuntu.sh',
+    'sudo bash "$HOME/workspace/ubuntuui/ubuntuui-main/install-selfrdp-ubuntu.sh"',
     'SelfRDP のインストールをターミナルで実行します。完了後に「更新」を押してください。'
   );
 }
@@ -2703,9 +2703,9 @@ function installDiskManager() {
       + '・完了後に Disk Manager タブの「更新」を押してください')) return;
   // ターミナルはプライマリユーザーで動くため、root 必須のインストーラは sudo env で実行する。
   const cmd = 'sudo env '
-      + 'DISKMANAGER_LOCAL_SRC="/opt/ubuntuui/diskmanager" '
+      + 'DISKMANAGER_LOCAL_SRC="$HOME/workspace/ubuntuui/ubuntuui-main/diskmanager" '
       + 'DISKMANAGER_SKIP_SERVE=1 '
-      + 'bash "/opt/ubuntuui/diskmanager/install.sh"';
+      + 'bash "$HOME/workspace/ubuntuui/ubuntuui-main/diskmanager/install.sh"';
   sendToTerminal(cmd, 'Disk Manager のインストールをターミナルで実行します。エラーが出た場合はその場で対応してください。');
 }
 
@@ -2713,7 +2713,7 @@ function updateDiskManager() {
   if (!confirm('このリポジトリに同梱された Disk Manager ソースをインストール先へ反映しますか？\n\n'
       + '・logs などの生成物は保持されます\n'
       + '・反映後に diskmanager サービスを再起動します')) return;
-  const cmd = 'sudo bash "/opt/ubuntuui/sync-diskmanager.sh"';
+  const cmd = 'sudo bash "$HOME/workspace/ubuntuui/ubuntuui-main/sync-diskmanager.sh"';
   sendToTerminal(cmd, 'Disk Manager のソースを反映します。完了後に Disk Manager タブの「更新」を押してください。');
 }
 

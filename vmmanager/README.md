@@ -72,7 +72,7 @@ libvirt / QEMU 上の仮想マシンを Web ブラウザから管理するため
   - IOMMU / VFIO / ブートローダ (limine / grub) の事前検査（実現不可時は有効化を拒否、Intel iGPU の `probe error -22` は警告）
   - `/etc/modprobe.d/`、`/etc/modules-load.d/`、`mkinitcpio` / `limine` の drop-in を書き込み、initramfs を再ビルド（再起動が必要な場合あり）
   - libvirt の qemu フックでホストのコンソール/ディスプレイマネージャを停止・復元し、同一スロットのオーディオ機能もまとめてパススルー
-  - `kvm hidden state=on` や `ioapic driver='kvm'` を定義に追加。作業内容は `/opt/vm-gpu.md` に記録
+  - `kvm hidden state=on` や `ioapic driver='kvm'` を定義に追加。作業内容は `~/workspace/vmmanager/vm-gpu.md` に記録
 
 ### serv / ubuntu-UI 連携
 
@@ -87,7 +87,7 @@ libvirt / QEMU 上の仮想マシンを Web ブラウザから管理するため
 ### イメージツール
 
 - **イメージ→ディスク**: qcow2/img を物理ディスク (`/dev/...`) に書き込み（`qemu-img convert` / `dd`、サイズ・マウント状態を検査し、パス入力で確認）
-- **イメージ→マウント**: qcow2 を `qemu-nbd`（必要なら raw 変換 + loop）で接続し、パーティションごとに `/opt/vm/mnt-img*` へマウント。状態確認・安全なアンマウント（`busy_blockers()` で占有プロセスを表示）に対応
+- **イメージ→マウント**: qcow2 を `qemu-nbd`（必要なら raw 変換 + loop）で接続し、パーティションごとに `~/workspace/vmmanager/vm/mnt-img*` へマウント。状態確認・安全なアンマウント（`busy_blockers()` で占有プロセスを表示）に対応
 
 ### サーバ運用・ネットワーク
 
@@ -128,14 +128,14 @@ sudo /tmp/install-vmmanager.sh
    - ネスト VM 等で `192.168.122.0/24` が衝突する場合は空いているサブネットで再作成
    - `virbr0` に対する UFW / firewalld の例外を追加
 3. ストレージプールの設定
-   - Btrfs 上では事前に `/opt/vm` をサブボリュームとして作成します
+   - Btrfs 上では事前に `~/workspace/vmmanager/vm` をサブボリュームとして作成します
      （snapper の親スナップショットから除外して肥大化を防ぐ + `chattr +C` / `compression none` で COW・圧縮を無効化し qcow2/raw の断片化を防ぐ）
-     - 既に通常ディレクトリとして存在する場合: 空なら置き換え、非空なら `/opt/vm.bak.YYYYMMDDHHMMSS` に退避してから作成します
+     - 既に通常ディレクトリとして存在する場合: 空なら置き換え、非空なら `~/workspace/vmmanager/vm.bak.YYYYMMDDHHMMSS` に退避してから作成します
      - ネストしたサブボリュームのため `/etc/fstab` の追記は不要です
-   - デフォルトプール `default` を `/opt/vm` に向けます（`/opt/vm` が無ければ作成します）
+   - デフォルトプール `default` を `~/workspace/vmmanager/vm` に向けます（`~/workspace/vmmanager/vm` が無ければ作成します）
    - `/iso` ディレクトリが存在する場合は `iso` プールとして追加します
 4. Tailscale のインストール（未導入の場合。Arch 系では `pacman -S tailscale`）
-5. GitHub リポジトリからアプリ本体を `/opt/vm-manage` に取得
+5. GitHub リポジトリからアプリ本体を `~/workspace/vmmanager/vmmanager-main` に取得
 6. Python 仮想環境と Flask のセットアップ（`--system-site-packages` で `libvirt` バインディングを共有）
 7. `websockify`（pip）と noVNC（Arch 系では GitHub から `/usr/share/novnc` へ配置）のセットアップ
 8. systemd サービス (`vm-manage.service`) の作成・起動
@@ -169,7 +169,7 @@ sudo systemctl stop vm-manage.service
 sudo systemctl disable vm-manage.service
 sudo rm -f /etc/systemd/system/vm-manage.service
 sudo systemctl daemon-reload
-sudo rm -rf /opt/vm-manage
+sudo rm -rf ~/workspace/vmmanager/vmmanager-main
 ```
 
 Tailscale serve の公開設定も削除する場合:
@@ -194,7 +194,7 @@ sudo pacman -R tailscale
 ## 開発
 
 ```bash
-cd /opt/vm-manage
+cd ~/workspace/vmmanager/vmmanager-main
 python3 -m venv --system-site-packages venv
 venv/bin/pip install flask flask-sock simple-websocket websockify
 venv/bin/python app.py   # http://127.0.0.1:8090

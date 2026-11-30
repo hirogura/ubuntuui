@@ -52,7 +52,7 @@ http://localhost:3361
 サーバーは `127.0.0.1` のみにバインドされるため、LAN からの直接アクセスはできません。
 別の PC からアクセスするには、下記の Tailscale Serve による HTTPS 公開を利用してください。
 
-`install.sh` は /opt/diskmanager へ自動的にインストールします。
+`install.sh` は ~/workspace/diskmanager/diskmanager-main へ自動的にインストールします。
 OS を自動判定し、Debian / Ubuntu 系では `apt-get`、CachyOS / Arch 系では `pacman` で依存パッケージを導入します。
 
 | ディストリビューション | パッケージマネージャ | 導入パッケージ |
@@ -135,7 +135,7 @@ sudo systemctl stop diskmanager
 sudo systemctl disable diskmanager
 sudo rm /etc/systemd/system/diskmanager.service
 sudo systemctl daemon-reload
-sudo rm -rf /opt/diskmanager
+sudo rm -rf ~/workspace/diskmanager/diskmanager-main
 ```
 
 Tailscale Serve を設定していた場合は、公開設定も解除します。
@@ -149,7 +149,7 @@ sudo tailscale serve --https=3361 off
 ## ディレクトリ構成
 
 ```
- /opt/diskmanager/
+ ~/workspace/diskmanager/diskmanager-main/
   ├── server.py            # Web サーバー本体（ポート 3361、バージョン 1.0.0）
  ├── public/index.html    # サイドバー＋右ペインのシェル
  ├── public/app.js        # ページ切替・アップデート／再起動の待機処理

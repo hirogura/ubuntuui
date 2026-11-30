@@ -430,13 +430,14 @@ allow_virbr_firewall() {
 allow_virbr_firewall virbr0
 
 echo "[3/9] ストレージプールを設定中..."
-VM_DIR="/opt/vm"
-# Btrfs 上では VM イメージ用に /opt/vm をサブボリューム化する (主に CachyOS 想定だが他 distro でも有効)。
+VM_DIR="$TARGET_HOME/workspace/vmmanager/vm"
+LEGACY_VM_DIR="/opt/vm"
+# Btrfs 上では VM イメージ用に $VM_DIR をサブボリューム化する (主に CachyOS 想定だが他 distro でも有効)。
 # 理由: (1) snapper 等の親スナップショットから除外して肥大化を防ぐ
 #       (2) COW/圧縮を無効化して qcow2/raw の断片化・速度低下を防ぐ
 # ネストしたサブボリュームは fstab 不要で自動的にマウントされる。
-if findmnt -n -o FSTYPE -T /opt 2>/dev/null | grep -qi '^btrfs$' \
-    || stat -f -c %T /opt 2>/dev/null | grep -qi btrfs; then
+if findmnt -n -o FSTYPE -T "$TARGET_HOME/workspace" 2>/dev/null | grep -qi '^btrfs$' \
+    || stat -f -c %T "$TARGET_HOME/workspace" 2>/dev/null | grep -qi btrfs; then
     echo "  Btrfs を検出: ${VM_DIR} をサブボリュームとして用意します"
     if [ -e "${VM_DIR}" ] && ! btrfs subvolume show "${VM_DIR}" >/dev/null 2>&1; then
         if [ -d "${VM_DIR}" ] && [ -z "$(ls -A "${VM_DIR}" 2>/dev/null)" ]; then
@@ -462,30 +463,35 @@ if findmnt -n -o FSTYPE -T /opt 2>/dev/null | grep -qi '^btrfs$' \
     btrfs subvolume show "${VM_DIR}" | head -n 8 || true
     lsattr -d "${VM_DIR}" || true
 fi
-mkdir -p /opt/vm
+mkdir -p "$VM_DIR"
+# 旧 /opt/vm にイメージが残っていて新ディレクトリが空なら内容を移行する
+if [ -d "$LEGACY_VM_DIR" ] && [ -z "$(ls -A "$VM_DIR" 2>/dev/null)" ]; then
+    echo "  旧 VM データ ($LEGACY_VM_DIR) を $VM_DIR へ移行します"
+    cp -a "$LEGACY_VM_DIR"/. "$VM_DIR"/ 2>/dev/null || true
+fi
 # Arch では libvirt グループ、Debian 互換で libvirt-qemu も試す
 if getent group libvirt >/dev/null 2>&1; then
-    chown root:libvirt /opt/vm 2>/dev/null || chown root:libvirt-qemu /opt/vm 2>/dev/null || true
+    chown root:libvirt "$VM_DIR" 2>/dev/null || chown root:libvirt-qemu "$VM_DIR" 2>/dev/null || true
 else
-    chown root:libvirt-qemu /opt/vm 2>/dev/null || true
+    chown root:libvirt-qemu "$VM_DIR" 2>/dev/null || true
 fi
-chmod 775 /opt/vm
+chmod 775 "$VM_DIR"
 
-# default プールを /opt/vm に向ける（無ければ作成）
+# default プールを $VM_DIR に向ける（無ければ作成）
 DEFAULT_TARGET=""
 if virsh pool-info default >/dev/null 2>&1; then
     DEFAULT_TARGET=$(virsh pool-dumpxml default | grep -oP '(?<=<path>)[^<]+' | head -n1)
 fi
-if [ -z "${DEFAULT_TARGET}" ] || [ "${DEFAULT_TARGET}" != "/opt/vm" ]; then
+if [ -z "${DEFAULT_TARGET}" ] || [ "${DEFAULT_TARGET}" != "$VM_DIR" ]; then
     if virsh pool-info default >/dev/null 2>&1; then
         virsh pool-destroy default >/dev/null 2>&1 || true
         virsh pool-undefine default >/dev/null 2>&1 || true
     fi
-    virsh pool-define-as default dir --target /opt/vm
+    virsh pool-define-as default dir --target "$VM_DIR"
     virsh pool-autostart default
 fi
 virsh pool-start default >/dev/null 2>&1 || true
-echo "  default プール: /opt/vm"
+echo "  default プール: $VM_DIR"
 
 # /iso があれば iso プールを追加
 if [ -d /iso ]; then

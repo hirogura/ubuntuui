@@ -13,7 +13,7 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 
-SRC="/opt/ubuntuui/ventoyui"
+SRC="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main/ventoyui"
 NEW_DEST="$TARGET_HOME/workspace/ventoyui/ventoyui-main"
 LEGACY_DEST="/opt/ventoy-ui"
 

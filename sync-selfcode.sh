@@ -15,7 +15,7 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 
-SRC="/opt/ubuntuui/selfcode"
+SRC="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main/selfcode"
 NEW_DEST="$TARGET_HOME/workspace/selfcode/selfcode-main"
 LEGACY_DEST="/opt/lxd-data/selfcode"
 

@@ -26,12 +26,27 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 APP_NAME="ubuntu-ui"
-APP_DIR="/opt/ubuntuui"
-APP_USER="ubuntuui"
 APP_PORT=3355
 REPO_URL="https://github.com/hirogura/ubuntuui.git"
 BRANCH="main"
 NO_RESTART=0
+
+# インストール先はプライマリユーザーのホーム配下に統一する。
+# sudo 経由でも uid 1000 (なければ SUDO_USER) のホームを解決する。
+PRIMARY_USER=$(getent passwd 1000 | cut -d: -f1 2>/dev/null || echo "")
+if [[ -z "$PRIMARY_USER" && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+  PRIMARY_USER="$SUDO_USER"
+fi
+if [[ -n "$PRIMARY_USER" ]]; then
+  TARGET_HOME=$(getent passwd "$PRIMARY_USER" | cut -d: -f6)
+else
+  TARGET_HOME="${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}"
+  TARGET_HOME="${TARGET_HOME:-$HOME}"
+fi
+WORKSPACE_DIR="$TARGET_HOME/workspace/ubuntuui"
+APP_DIR="$WORKSPACE_DIR/ubuntuui-main"     # git ワークスペース (コードのみ)
+DATA_DIR="$WORKSPACE_DIR/ubuntuui-data"    # 個人情報などはワークスペース外に保存
+APP_USER="ubuntuui"
 
 log() { echo -e "${GREEN}[✔]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
@@ -123,7 +138,6 @@ chmod 440 "$SUDOERS_FILE"
 visudo -cf "$SUDOERS_FILE" || err "Invalid sudoers file"
 
 # --- Sudoers for primary user (terminal access without password) ---
-PRIMARY_USER=$(getent passwd 1000 | cut -d: -f1 2>/dev/null || echo "")
 if [[ -n "$PRIMARY_USER" ]]; then
   USER_SUDOERS="/etc/sudoers.d/${PRIMARY_USER}-nopasswd"
   log "Configuring sudoers for $PRIMARY_USER (terminal)..."
@@ -174,9 +188,23 @@ if [[ -d "$APP_DIR/.git" ]]; then
 else
   git clone --depth 1 -b "$BRANCH" "$REPO_URL" "$TEMP_DIR"
   mkdir -p "$APP_DIR"
-  # Include dotfiles so .git is deployed too (/opt/ubuntuui becomes a git repo).
+  # Include dotfiles so .git is deployed too (APP_DIR becomes a git repo).
   # TEMP_DIR is removed by the EXIT trap.
   cp -a "$TEMP_DIR/." "$APP_DIR/"
+fi
+
+# --- データディレクトリ (個人情報はワークスペース外へ) ---
+log "Preparing data directory: $DATA_DIR"
+mkdir -p "$DATA_DIR"
+chmod 700 "$DATA_DIR"
+if [[ -n "$PRIMARY_USER" ]] && id "$PRIMARY_USER" &>/dev/null; then
+  chown "$PRIMARY_USER:$PRIMARY_USER" "$DATA_DIR"
+fi
+# 旧 /opt/ubuntuui に fleet pins があれば引き継ぐ (旧環境のファイルは残す)
+if [[ -f /opt/ubuntuui/fleet_pins.json && ! -f "$DATA_DIR/fleet_pins.json" ]]; then
+  log "Migrating fleet pins to $DATA_DIR"
+  cp /opt/ubuntuui/fleet_pins.json "$DATA_DIR/fleet_pins.json"
+  chmod 600 "$DATA_DIR/fleet_pins.json"
 fi
 
 # --- Python venv ---
@@ -188,7 +216,12 @@ fi
 "$APP_DIR/venv/bin/pip" install --quiet -r "$APP_DIR/requirements.txt"
 
 # --- Set ownership ---
-chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+# アプリ本体はユーザーが編集するワークスペースなので対象ユーザー所有にする
+if [[ -n "$PRIMARY_USER" ]] && id "$PRIMARY_USER" &>/dev/null; then
+  chown -R "$PRIMARY_USER:$PRIMARY_USER" "$APP_DIR"
+else
+  chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+fi
 
 # --- Systemd service ---
 log "Creating systemd service..."
@@ -271,6 +304,7 @@ echo ""
 echo -e "  ${CYAN}Service:${NC}    systemctl status ubuntuui"
 echo -e "  ${CYAN}Logs:${NC}       journalctl -u ubuntuui -f"
 echo -e "  ${CYAN}Dir:${NC}        $APP_DIR"
+echo -e "  ${CYAN}Data:${NC}       $DATA_DIR"
 echo ""
 echo -e "${YELLOW}⚠  Only accessible from within Tailnet!${NC}"
 echo -e "${YELLOW}   LAN access is blocked by Tailscale serve.${NC}"

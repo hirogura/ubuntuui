@@ -15,7 +15,7 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 
-SRC="/opt/ubuntuui/diskmanager"
+SRC="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main/diskmanager"
 NEW_DEST="$TARGET_HOME/workspace/diskmanager/diskmanager-main"
 LEGACY_DEST="/opt/diskmanager"
 

@@ -3,7 +3,7 @@
 
 - 127.0.0.1:3363にバインド (LAN内には公開せず、Tailscale Serve経由でhttps公開)
 - GUI相当の設定 (GPT/MBR, インストール/アップデート, SecureBoot, 予約領域, ラベル, 非破壊インストール) を Web-UI で操作
-- /opt/ventoy にダウンロード・展開
+- workspace 配下の ventoyui/ventoy にダウンロード・展開
 - USBドライブ / イメージファイル (ventoy.qcow2含む) を対象に選択可能
 - 標準ライブラリのみで動作
 """
@@ -28,7 +28,15 @@ VERSION = "v0.5.0"
 PORT = 3363
 BIND = "127.0.0.1"
 BASE_DIR = Path(__file__).resolve().parent
-VENTOY_DIR = Path("/opt/ventoy")
+# データ置き場はプライマリユーザーの workspace 配下に統一する (root サービスでも uid 1000 のホームを使う)。
+try:
+    _PRIMARY_HOME = pwd.getpwuid(1000).pw_dir
+except KeyError:
+    _PRIMARY_HOME = str(Path.home())
+WORKSPACE = os.environ.get("CACHY_WORKSPACE") or os.path.join(_PRIMARY_HOME, "workspace")
+VENTOY_DIR = Path(os.environ.get("VENTOY_DIR") or os.path.join(WORKSPACE, "ventoyui", "ventoy"))
+LEGACY_VENTOY_DIR = Path("/opt/ventoy")  # 旧インストール互換
+DEFAULT_IMAGE_PATH = str(VENTOY_DIR.parent / "ventoy.qcow2")
 GITHUB_API_LATEST = "https://api.github.com/repos/ventoy/Ventoy/releases/latest"
 
 # 単一バックグラウンドタスク (ダウンロード / 書き込み共通)
@@ -82,7 +90,7 @@ def run_streaming(cmd, cwd=None, env=None):
 def find_ventoy_script():
     """Ventoy2Disk.sh の実体を探す。
 
-    v0.0.1 のダウンロード処理の不具合で /opt/ventoy/ventoy-x.y.zz/ 配下に
+    v0.0.1 のダウンロード処理の不具合で VENTOY_DIR/ventoy-x.y.zz/ 配下に
     ネストして展開されている場合があるため、直下→ネスト→再帰の順で探索する。
     """
     direct = VENTOY_DIR / "Ventoy2Disk.sh"
@@ -211,7 +219,8 @@ def list_devices():
 
 def list_image_candidates():
     cands = []
-    for pat in ("/opt/*.qcow2", "/opt/*.img", "/opt/ventoy.qcow2",
+    for pat in (f"{VENTOY_DIR.parent}/*.qcow2", f"{VENTOY_DIR.parent}/*.img",
+                DEFAULT_IMAGE_PATH, f"{LEGACY_VENTOY_DIR.parent}/*.qcow2",
                 "/var/lib/libvirt/images/*.qcow2", "/tmp/*.img", "/root/*.img"):
         try:
             cands.extend(glob.glob(pat))
@@ -368,7 +377,7 @@ def install_ventoy_task(params: dict):
             cmd_flag = "-i"
 
         if target_type == "image":
-            image_path = (params.get("image_path") or "/opt/ventoy.qcow2").strip()
+            image_path = (params.get("image_path") or DEFAULT_IMAGE_PATH).strip()
             if not os.path.isabs(image_path):
                 task_log("イメージパスは絶対パスで指定してください")
                 task_finish(1)
@@ -1846,7 +1855,10 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
             try:
-                body = (BASE_DIR / "index.html").read_bytes()
+                body = (BASE_DIR / "index.html").read_text(encoding="utf-8")
+                body = body.replace("__VENTOY_DIR__", str(VENTOY_DIR))
+                body = body.replace("__DEFAULT_IMAGE_PATH__", DEFAULT_IMAGE_PATH)
+                body = body.encode("utf-8")
             except OSError:
                 body = b"<h1>index.html not found</h1>"
             self._send(200, body)

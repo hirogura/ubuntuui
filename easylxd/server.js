@@ -1,12 +1,33 @@
 const http = require('http');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const pty = require('node-pty');
 
 const PORT = 3329;
+
+// --- ホスト側のデータ置き場はプライマリユーザーの workspace 配下に統一する ---
+// systemd サービスでは $HOME が root を指すことがあるため uid 1000 のホームを解決する。
+function primaryHome() {
+  try {
+    return execFileSync('getent', ['passwd', '1000'], { encoding: 'utf8' }).split(':')[5];
+  } catch {
+    return os.homedir();
+  }
+}
+const WORKSPACE = process.env.CACHY_WORKSPACE || path.join(primaryHome(), 'workspace');
+const LXD_POOL_DIR = process.env.LXD_POOL_DIR || path.join(WORKSPACE, 'easylxd', 'lxd-pool');
+const LXD_DATA_DIR = process.env.LXD_DATA_DIR || path.join(WORKSPACE, 'lxd-data');
+// コンテナ側にもホストと同じ絶対パスでマウントする (共有領域内のアプリから参照するため)。
+const CONTAINER_DATA_DIR = process.env.LXD_CONTAINER_DATA_DIR || LXD_DATA_DIR;
+// 既存環境を壊さないための後方互換。新規環境では workspace 側だけが使われる。
+const LEGACY_LXD_POOL_DIR = '/opt/lxd-pool';
+const LEGACY_LXD_DATA_DIR = '/opt/lxd-data';
+function activePoolDir() { return fs.existsSync(LXD_POOL_DIR) ? LXD_POOL_DIR : LEGACY_LXD_POOL_DIR; }
+function activeDataDir() { return fs.existsSync(LXD_DATA_DIR) ? LXD_DATA_DIR : LEGACY_LXD_DATA_DIR; }
 
 // 作成中の対話プロンプト（Tailscale 認証失敗時の選択）を待つための待機マップ。
 // promptId -> { resolve, timer }
@@ -192,12 +213,12 @@ function waitStopped(name, timeout = 30) {
 }
 
 // btrfs プールで LXD の DB に記録されない孤立スナップショット
-// (/opt/lxd-pool/containers-snapshots/<name>/*) が残ると
+// (workspace/easylxd/lxd-pool/containers-snapshots/<name>/*) が残ると
 // `lxc delete` が "Cannot remove a volume that has snapshots" で失敗する。
 // name は英数字・-_ のみを許可し、パス走査を防ぐ。
 function cleanupOrphanBtrfsSnapshots(name, log) {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) return [];
-  const dir = `/opt/lxd-pool/containers-snapshots/${name}`;
+  const dir = `${activePoolDir()}/containers-snapshots/${name}`;
   let entries = [];
   try { entries = fs.readdirSync(dir); } catch (e) { return []; }
   const removed = [];
@@ -243,7 +264,7 @@ async function deleteInstance(name) {
         await lxc('delete', name);
         return;
       }
-      throw new Error(`${e.message}（スナップショットが残っているため削除できません。UI のスナップショット欄を確認するか、ホストで btrfs subvolume list /opt/lxd-pool を確認してください）`);
+      throw new Error(`${e.message}（スナップショットが残っているため削除できません。UI のスナップショット欄を確認するか、ホストで btrfs subvolume list ${activePoolDir()} を確認してください）`);
     }
     throw e;
   }
@@ -364,28 +385,32 @@ async function createInstance(opts, progress, prompt) {
   // (疎通がない環境では apt-get update 等が失敗して例外で中断され、
   //  マウント処理まで到達しないという症状になっていた。)
   if (isUbuntu && mount) {
-    log('/opt/lxd-data マウント設定中...');
+    log(`${CONTAINER_DATA_DIR} マウント設定中...`);
     try {
       await lxc('stop', name);
     } catch (e) {
       if (!/already stopped/i.test(e.message)) throw e;
     }
-    await lxc('config', 'device', 'add', name, 'opt-lxd-data', 'disk', 'source=/opt/lxd-data', 'path=/opt/lxd-data');
+    // デバイス名 opt-lxd-data は既存コンテナとの互換のため変更しない。
+    await lxc('config', 'device', 'add', name, 'opt-lxd-data', 'disk', `source=${activeDataDir()}`, `path=${CONTAINER_DATA_DIR}`);
     await lxc('config', 'set', name, 'raw.idmap', 'both 1000 1000');
     // LXD の raw.idmap によりホスト側 root (UID 0) がコンテナ内 nobody にマッピングされ、
-    // /opt/lxd-data/konomitv-backup に書き込めなくなる。事前に権限を緩和する。
+    // 共有領域の konomitv-backup に書き込めなくなる。事前に権限を緩和する。
     try {
-      const fs = require('fs');
-      fs.mkdirSync('/opt/lxd-data/konomitv-backup', { recursive: true });
-      fs.chmodSync('/opt/lxd-data/konomitv-backup', 0o777);
+      fs.mkdirSync(path.join(activeDataDir(), 'konomitv-backup'), { recursive: true });
+      fs.chmodSync(path.join(activeDataDir(), 'konomitv-backup'), 0o777);
     } catch (_) {}
     await lxc('start', name);
     await waitRunning(name);
+    // コンテナ内の旧パス (/opt/lxd-data) を参照するアプリとの互換シンボリックリンクを用意する。
     try {
-      const { stdout } = await lxcExec(name, 'stat -c "%U:%G %a" /opt/lxd-data 2>&1 || echo "確認失敗"');
-      log(`/opt/lxd-data 確認: ${stdout}`);
+      await lxcExec(name, `[ -e /opt/lxd-data ] && [ ! -L /opt/lxd-data ] && rmdir /opt/lxd-data 2>/dev/null || true; [ -e /opt/lxd-data ] || ln -sfn ${CONTAINER_DATA_DIR} /opt/lxd-data`, 15000);
+    } catch (_) {}
+    try {
+      const { stdout } = await lxcExec(name, `stat -c "%U:%G %a" ${CONTAINER_DATA_DIR} 2>&1 || echo "確認失敗"`);
+      log(`${CONTAINER_DATA_DIR} 確認: ${stdout}`);
     } catch (e) {
-      log(`/opt/lxd-data 確認できませんでした: ${e.message}`);
+      log(`${CONTAINER_DATA_DIR} 確認できませんでした: ${e.message}`);
     }
     log('マウント設定完了');
   }
@@ -826,7 +851,7 @@ const server = http.createServer(async (req, res) => {
       let devName = String(body.deviceName || '').trim();
       if (devName && !devices[devName]) devName = ''; // 編集指定だが既に削除済みの場合は新規扱い
       if (!devName) {
-        // コンテナ側パスからデバイス名を自動生成（例: /opt/lxd-data → opt-lxd-data）
+        // コンテナ側パスからデバイス名を自動生成（例: workspace/lxd-data → workspace-lxd-data）
         const base = targetPath.replace(/^\//, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'disk';
         devName = base; let n = 2;
         while (devices[devName]) devName = `${base}${n++}`;
@@ -905,12 +930,12 @@ const server = http.createServer(async (req, res) => {
     },
     selfmark: {
       label: 'selfmark',
-      // インストール先は /opt/lxd-data（ブラウズ共有領域）配下なので注意。
+      // インストール先は共有領域 (CONTAINER_DATA_DIR) 配下なので注意。
       // この共有領域はホスト側にあるためスナップショット復元では巻き戻らず、
       // ディレクトリ有無だけで判定すると「復元済みだが未インストール」の状態を
       // 「インストール済み」と誤判定してインストールできなくなる。
       // 判定はコンテナ本体側の systemd ユニット（有は巻き戻る）を主材料にする。
-      installDir: '/opt/lxd-data/selfmark',
+      installDir: `${CONTAINER_DATA_DIR}/selfmark`,
       service: 'selfmark',
       port: 3356,
       installCmds: [
@@ -934,9 +959,9 @@ const server = http.createServer(async (req, res) => {
     },
     spw: {
       label: 'SPW',
-      // インストール先は /opt/lxd-data（共有領域）配下。selfmark と同じく
+      // インストール先は共有領域 (CONTAINER_DATA_DIR) 配下。selfmark と同じく
       // スナップショット復元で巻き戻らないため、判定は systemd ユニットを主材料にする。
-      installDir: '/opt/lxd-data/spw',
+      installDir: `${CONTAINER_DATA_DIR}/spw`,
       service: 'spw',
       // アプリ本体は3345で待機し、Tailscale Serve (HTTPS) が3344で公開する。
       port: 3344,
@@ -1202,7 +1227,7 @@ const server = http.createServer(async (req, res) => {
   // 判定材料は「コンテナ本体のファイルシステム上にあるもの」だけを使う。
   //
   // インストール先のディレクトリ (installDir) だけでは判定できないアプリがある。
-  // /opt/lxd-data はホストと共有する領域としてコンテナにマウントされており、
+  // 共有データ領域 (CONTAINER_DATA_DIR) はホストと共有する領域としてコンテナにマウントされており、
   // スナップショット復元 (lxc restore) で巻き戻らない。そのため installDir が
   // 共有領域配下にある selfmark / SPW は、復元後もディレクトリが残っており
   // 「インストール済み」と誤判定されてインストールボタンが出なくなる。
@@ -1543,8 +1568,8 @@ const server = http.createServer(async (req, res) => {
         'DTV_ANSWERS="$ANSWERS" DTV_STAGE="$STAGE" bash "$RUNNER" < /dev/null',
         // LXD の raw.idmap "both 1000 1000" によりホスト側 root (UID 0) が
         // コンテナ内 nobody にマッピングされ、バックアップ先に書き込めなくなる。
-        // tuner-lxd.sh が作成する /opt/lxd-data/konomitv-backup の権限を緩和する。
-        'chmod 777 /opt/lxd-data/konomitv-backup 2>/dev/null || true',
+        // tuner-lxd.sh が作成する共有領域の konomitv-backup の権限を緩和する。
+        `chmod 777 ${CONTAINER_DATA_DIR}/konomitv-backup 2>/dev/null || true`,
         'echo "コンテナ作成ステップが完了しました"'
       ].join('\n');
       await run('bash', ['-c', script], 3600000, streamToLog(msg => send('log', { message: msg }), ''), {
@@ -1594,7 +1619,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // 「バックアップをインポート」: DTV管理ダッシュボードがエクスポートした
-  // konomitv-backup-日付.tar.gz を /opt/lxd-data/konomitv-backup へ展開する。
+  // konomitv-backup-日付.tar.gz を共有データ領域の konomitv-backup へ展開する。
   // 既存バックアップは上書き（置き換え）する。
   if (pathname === '/api/dtv/backup/import' && req.method === 'POST') {
     const send = sseStart(res);
@@ -1623,16 +1648,16 @@ const server = http.createServer(async (req, res) => {
         'if [ -z "$(ls -A "$STAGE")" ]; then echo "ERROR: バックアップデータが含まれていません"; exit 1; fi',
         // アーカイブが konomitv-backup/ ディレクトリを直接含む形式にも対応する。
         'if [ -d "$STAGE/konomitv-backup" ] && [ "$(ls -A "$STAGE" | wc -l)" = 1 ]; then SRC="$STAGE/konomitv-backup"; else SRC="$STAGE"; fi',
-        'echo "既存の /opt/lxd-data/konomitv-backup を上書きします..."',
-        'rm -rf /opt/lxd-data/konomitv-backup',
-        'mkdir -p /opt/lxd-data/konomitv-backup',
-        'cp -a "$SRC"/. /opt/lxd-data/konomitv-backup/',
+        `echo "既存の ${CONTAINER_DATA_DIR}/konomitv-backup を上書きします..."`,
+        `rm -rf ${CONTAINER_DATA_DIR}/konomitv-backup`,
+        `mkdir -p ${CONTAINER_DATA_DIR}/konomitv-backup`,
+        `cp -a "$SRC"/. ${CONTAINER_DATA_DIR}/konomitv-backup/`,
         // コンテナ内から書き込めるよう作成時と同じ権限に揃える。
         // LXD の非特権コンテナではコンテナ内 root がホスト上 1000000 と表示されるため、
         // バックアップをコンテナが作成した場合と同じ所有権 (1000000:1000000) に合わせる。
-        'chmod 777 /opt/lxd-data/konomitv-backup',
-        'chown -R 1000000:1000000 /opt/lxd-data/konomitv-backup',
-        'echo "インポート完了: /opt/lxd-data/konomitv-backup"'
+        `chmod 777 ${CONTAINER_DATA_DIR}/konomitv-backup`,
+        `chown -R 1000000:1000000 ${CONTAINER_DATA_DIR}/konomitv-backup`,
+        `echo "インポート完了: ${CONTAINER_DATA_DIR}/konomitv-backup"`
       ].join('\n');
       await run('bash', ['-c', script], 1800000, streamToLog(msg => send('log', { message: msg })));
       send('done', { message: 'バックアップのインポートが完了しました' });
@@ -1688,7 +1713,7 @@ const server = http.createServer(async (req, res) => {
       `curl -fsSL -o "$TMP" ${SETUP_SCRIPT_URL}`,
       'chmod +x "$TMP"',
       // --skip-pool: サーバアップデート時はプール関連の処理をスキップする。
-      // default プールが /opt/lxd-pool 以外の環境でスクリプトを再実行すると
+      // default プールが workspace 配下以外の環境でスクリプトを再実行すると
       // 既存プールの削除・再作成が走ってエラーになるため（初回インストール時のみ変更する）。
       // lxd-setup.sh 自体が OS 判別 (snap / pacman) を行うため、ここでの分岐は不要。
       '"$TMP" --skip-pool',

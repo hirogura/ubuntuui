@@ -43,7 +43,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="ubuntu-UI", version="4.2.0")
+app = FastAPI(title="ubuntu-UI", version="4.3.0")
 
 
 @app.middleware("http")
@@ -2722,8 +2722,10 @@ async def diskmanager_proxy(request: Request, asset_path: str):
 # ブラウザからは ubuntu-UI の 3355 番だけを見せ、WASM ファイルの配信と
 # Gateway への WebSocket 中継を ubuntu-UI が行うため、公開ポートは増やさない。
 # SelfRDP 本体は 7171 (Gateway) / 7172 (制御 API) のループバックのみで動作する。
-SELFRDP_DIR = Path("/opt/selfrdp")
+SELFRDP_DIR = Path(get_primary_user()[1]) / "workspace" / "selfrdp" / "selfrdp-main"
+SELFRDP_LEGACY_DIR = Path("/opt/selfrdp")
 SELFRDP_ASSETS = SELFRDP_DIR / "iron-assets"
+SELFRDP_LEGACY_ASSETS = SELFRDP_LEGACY_DIR / "iron-assets"
 SELFRDP_CONTROL_URL = "http://127.0.0.1:7172"
 SELFRDP_GATEWAY_WS = "ws://127.0.0.1:7171/jet/rdp"
 SELFRDP_TARGET = "127.0.0.1"  # この PC 専用。UI からは変更できない。
@@ -2731,8 +2733,11 @@ SELFRDP_SERVICES = ("devolutions-gateway.service", "selfrdp.service")
 
 
 def _selfrdp_installed() -> bool:
-    """SelfRDP のクライアント資産が配置されているか。"""
-    return (SELFRDP_ASSETS / "pkg/ironrdp_web.js").is_file()
+    """SelfRDP のクライアント資産が配置されているか (旧インストール先も許容)。"""
+    return (
+        (SELFRDP_ASSETS / "pkg/ironrdp_web.js").is_file()
+        or (SELFRDP_LEGACY_ASSETS / "pkg/ironrdp_web.js").is_file()
+    )
 
 
 def _selfrdp_control_get(path: str) -> dict:
@@ -2766,7 +2771,12 @@ async def remotedesktop_asset(asset_path: str):
     """IronRDP の WASM / JS を ubuntu-UI と同一オリジンで配信する。"""
     if not _selfrdp_installed():
         raise HTTPException(status_code=404, detail="SelfRDP is not installed")
-    base = SELFRDP_ASSETS.resolve()
+    assets = (
+        SELFRDP_ASSETS
+        if (SELFRDP_ASSETS / "pkg/ironrdp_web.js").is_file()
+        else SELFRDP_LEGACY_ASSETS
+    )
+    base = assets.resolve()
     target = (base / asset_path).resolve()
     if target != base and base not in target.parents:
         raise HTTPException(status_code=404, detail="invalid asset path")
@@ -4220,9 +4230,12 @@ async def apps_shortcuts_create(req: Request):
 # ============================================================
 # 8.5 Webアプリ: Ventoy-UI (同梱ソースから導入)
 # ============================================================
-# 同梱ソースを /opt/ventoy-ui に配置し、systemd サービス (ventoy-ui) として
+# 同梱ソースを workspace 配下に配置し、systemd サービス (ventoy-ui) として
 # 常駐させ、Tailscale Serve 経由で使う Webアプリ。外部リポジトリは参照しない。
-VENTOY_UI_DIR = Path("/opt/ventoy-ui")
+VENTOY_UI_DIR = (
+    Path(get_primary_user()[1]) / "workspace" / "ventoyui" / "ventoyui-main"
+)
+VENTOY_UI_LEGACY_DIR = Path("/opt/ventoy-ui")
 VENTOY_UI_LEGACY_DIR = (
     Path(get_primary_user()[1]) / "workspace" / "ventoyui" / "ventoyui-main"
 )

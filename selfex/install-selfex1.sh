@@ -2,7 +2,7 @@
 # =============================================================================
 #  selfEx v2.2.8 セットアップスクリプト（GitHub版）
 #  - https://github.com/hirogura/selfex からクローン
-#  - /opt/selfex に配置、/ をブラウズ対象
+#  - workspace 配下の selfex/selfex-main に配置、/ をブラウズ対象
 #  - ポート 3362 / systemd サービス / Tailscale Serve 対応（Tailnet内のみHTTPS公開）
 # =============================================================================
 set -euo pipefail

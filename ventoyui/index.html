@@ -37,7 +37,7 @@
   <h2>1. Ventoyをダウンロード</h2>
   <p>状態: <span id="ventoyStatus">確認中...</span></p>
   <button id="btnDownload" class="primary" onclick="downloadVentoy()">Ventoyをダウンロード</button>
-  <p class="muted">/opt/ventoy を作成し、その中に最新の Ventoy (linux.tar.gz) をダウンロード・展開します。</p>
+  <p class="muted">__VENTOY_DIR__ を作成し、その中に最新の Ventoy (linux.tar.gz) をダウンロード・展開します。</p>
 </div>
 
 <div class="card">
@@ -50,7 +50,7 @@
   </div>
   <div id="imgBox" style="display:none">
     <label>イメージファイルのパス (絶対パス)
-      <input type="text" id="image_path" value="/opt/ventoy.qcow2" placeholder="/opt/ventoy.qcow2">
+      <input type="text" id="image_path" value="__DEFAULT_IMAGE_PATH__" placeholder="__DEFAULT_IMAGE_PATH__">
     </label>
     <p class="muted">候補: <span id="imgCands">-</span></p>
     <label><input type="checkbox" id="create_image"> 存在しない場合は新規作成する</label>
@@ -104,7 +104,7 @@
     <select id="iso_device"><option value="">-- 読込中 --</option></select>
   </div>
   <div id="isoImgBox" style="display:none">
-    <input type="text" id="iso_image_path" value="/opt/ventoy.qcow2" placeholder="/opt/ventoy.qcow2">
+    <input type="text" id="iso_image_path" value="__DEFAULT_IMAGE_PATH__" placeholder="__DEFAULT_IMAGE_PATH__">
   </div>
   <button id="btnIsoMount" onclick="isoMount()">マウント</button>
   <button id="btnIsoUnmount" onclick="isoUnmount()">アンマウント</button>
@@ -146,7 +146,7 @@
     <select id="drv_device"><option value="">-- 読込中 --</option></select>
   </div>
   <div id="drvImgBox" style="display:none">
-    <input type="text" id="drv_image_path" value="/opt/ventoy.qcow2" placeholder="/opt/ventoy.qcow2">
+    <input type="text" id="drv_image_path" value="__DEFAULT_IMAGE_PATH__" placeholder="__DEFAULT_IMAGE_PATH__">
   </div>
   <p class="muted">カード5でマウント中の場合はそのパーティションへ書き込みます (未マウント時はここでマウントし、完了後にアンマウントします)。既存の同名ファイルは上書きされます。</p>
   <ul id="driverFiles"><li class="muted">--</li></ul>
@@ -403,7 +403,7 @@ async function isoCancel() {
 }
 
 async function downloadVentoy() {
-  if (!confirm('Ventoyを /opt/ventoy にダウンロード・展開します。よろしいですか?')) return;
+  if (!confirm('Ventoyを __VENTOY_DIR__ にダウンロード・展開します。よろしいですか?')) return;
   setBusy(true);
   await fetch('/api/download', {method: 'POST'});
   pollLog();

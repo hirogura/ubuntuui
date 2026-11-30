@@ -235,6 +235,7 @@ select:focus,input:focus{outline:none;border-color:#38bdf8}
 <script>
 let statusPoll = null;
 let logStream = null;
+let logDir = '';
 let srcType = 'disk';
 let dstType = 'disk';
 
@@ -354,7 +355,7 @@ function buildCmd() {
     if (dest) parts.push(shQuote(dest));
     const srcName = source ? source.replace(/\//g, '_').replace(/^_+/, '').substring(0, 20) : 'disk';
     const ts = new Date().toISOString().replace(/[-:T]/g, '').substring(0, 14);
-    const mapFile = '/opt/diskmanager/logs/ddrescue_' + srcName + '_' + ts + '.map';
+    const mapFile = (logDir ? logDir + '/' : '') + 'ddrescue_' + srcName + '_' + ts + '.map';
     parts.push(shQuote(mapFile));
     return parts.join(' ');
 }
@@ -624,6 +625,7 @@ async function checkStatus() {
     try {
         const res = await fetch('/api/status');
         const data = await res.json();
+        if (data.log_dir) logDir = data.log_dir;
         updateStatus(data.running);
         if (data.running && !logStream && data.log_file) {
             startLogStream(data.log_file.split('/').pop());

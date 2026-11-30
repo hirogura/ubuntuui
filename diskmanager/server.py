@@ -3820,7 +3820,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with wipe_lock:
                 wrun = wipe_job is not None and bool(wipe_job.get("running"))
             self._json({"running": running_process is not None and running_process.poll() is None,
-                        "log_file": current_log_file, "version": VERSION,
+                        "log_file": current_log_file, "log_dir": LOG_DIR, "version": VERSION,
                         "wipe_running": wrun,
                         "clone_running": self._any_running()})
         elif p.path == "/api/logs":

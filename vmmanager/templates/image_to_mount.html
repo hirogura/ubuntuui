@@ -149,7 +149,7 @@ document.getElementById('btn-mount').addEventListener('click', function() {
 });
 
 document.getElementById('btn-unmount').addEventListener('click', function() {
-    if (!confirm('/opt/vm/mnt-img をアンマウントしますか？')) return;
+    if (!confirm('マウント中のイメージをアンマウントしますか？')) return;
     const btn = this;
     const log = document.getElementById('log');
     log.textContent = 'アンマウントを開始しました...';

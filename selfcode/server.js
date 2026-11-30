@@ -4,7 +4,7 @@ import fsp from "node:fs/promises";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import express from "express";
@@ -24,6 +24,18 @@ try {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+// データ置き場はプライマリユーザーの workspace 配下に統一する。
+// systemd サービスでは $HOME が root を指すことがあるため uid 1000 のホームを解決する。
+function primaryHome() {
+  try {
+    return execFileSync("getent", ["passwd", "1000"], { encoding: "utf8" }).split(":")[5];
+  } catch {
+    return os.homedir();
+  }
+}
+const WORKSPACE = process.env.CACHY_WORKSPACE || path.join(primaryHome(), "workspace");
+const SELFCODE_DATA_DIR = path.join(WORKSPACE, "selfcode", "data");
+
 const PORT = Number(process.env.PORT || 3339);
 // 既定は localhost のみ待受（LAN 非公開）。Tailscale serve で Tailnet 内に HTTPS 公開する想定
 const HOST = process.env.HOST || "127.0.0.1";
@@ -32,17 +44,22 @@ const SELF_USER = process.env.SELFCODE_USERNAME || "selfcode";
 const SELF_PASS = process.env.SELFCODE_PASSWORD || "";
 const OC_BIN_RAW = process.env.OPENCODE_BIN || "opencode";
 // beacon.sh (Agent Beacon): AIコーディングエージェントの共通記憶層。
-// 収集データの置き場と CLI の所在は環境変数で上書きできる（既定は /opt/lxd-data/beacon）。
-const BEACON_DATA_DIR = process.env.BEACON_DATA_DIR || "/opt/lxd-data/beacon";
+// 収集データの置き場と CLI の所在は環境変数で上書きできる（既定は workspace/selfcode/data/beacon）。
+const BEACON_DATA_DIR = process.env.BEACON_DATA_DIR || path.join(SELFCODE_DATA_DIR, "beacon");
+// CLI の配置先も workspace 配下を優先し、旧 /opt/beacon/bin は移行期のみ参照する。
+const BEACON_BIN_DIR = path.join(WORKSPACE, "beacon", "bin");
+const LEGACY_BEACON_BIN_DIR = "/opt/beacon/bin";
 const BEACON_BIN_RAW = process.env.BEACON_BIN || "beacon";
 const BEACON_HARNESSES = process.env.BEACON_HARNESSES || "opencode,claude,codex,cline";
 const BEACON_SERVICE = process.env.BEACON_COLLECTOR_SERVICE || "beacon-collector";
 // selfcode が自分で管理するデータ（メモ・ターミナル状態・SSH状態・
 // GitHub 連携設定・テンプレート）の保存先ディレクトリ。
-// /opt/lxd-data/note は別アプリからも見える共有場所のため、専用ディレクトリへ分離する。
-const SELFCODE_CONFIG_DIR = process.env.SELFCODE_CONFIG_DIR || "/opt/lxd-data/selfcode-config";
+// 共有領域 (workspace/lxd-data/note) から分離し、selfcode 専用のデータ置き場に保管する。
+const SELFCODE_CONFIG_DIR = process.env.SELFCODE_CONFIG_DIR || path.join(SELFCODE_DATA_DIR, "config");
 // 旧バージョン（v.2.9.x 以前）が使っていた保存先。起動時に新ディレクトリへ自動移行する。
-const LEGACY_CONFIG_DIR = process.env.SELFCODE_LEGACY_CONFIG_DIR || "/opt/lxd-data/note/selfcode";
+// 後方互換のため旧 /opt 配置も移行元として残す (新規環境では workspace 側だけが使われる)。
+const LEGACY_CONFIG_DIR = process.env.SELFCODE_LEGACY_CONFIG_DIR || path.join(WORKSPACE, "lxd-data", "note", "selfcode");
+const LEGACY_CONFIG_DIRS = [...new Set([LEGACY_CONFIG_DIR, "/opt/lxd-data/note/selfcode"])];
 const MEMO_FILE = process.env.SELFCODE_MEMO || SELFCODE_CONFIG_DIR + "/selfcode-memo.md";
 // ターミナルの内容を書き出す先（日付＋連番の .md ファイル）
 const TERM_MD_DIR = process.env.SELFCODE_TERM_MD_DIR || SELFCODE_CONFIG_DIR + "/terminalmd";
@@ -265,7 +282,7 @@ function beaconBinPath() {
 function beaconEnv() {
   const env = { ...process.env, BEACON_DATA_DIR };
   const home = process.env.HOME || os.homedir();
-  for (const dir of [`${home}/.local/bin`, "/opt/beacon/bin", "/usr/local/bin"]) {
+  for (const dir of [`${home}/.local/bin`, BEACON_BIN_DIR, LEGACY_BEACON_BIN_DIR, "/usr/local/bin"]) {
     if (fs.existsSync(dir) && !String(env.PATH || "").split(":").includes(dir)) env.PATH = `${dir}:${env.PATH}`;
   }
   const uid = process.getuid ? process.getuid() : 0;
@@ -300,7 +317,7 @@ async function beaconServiceInfo() {
 // 出力は bin:<絶対パス｜空> / ver:<1行目> / sysd:0|1 / svc:<is-active の値> / data:0|1 の行。
 // コンテナ内では BEACON_BIN（ホスト用の絶対パス上書き）は無視して PATH から探す。
 const BEACON_CONTAINER_PROBE =
-  'export PATH="$HOME/.local/bin:/opt/beacon/bin:/usr/local/bin:$PATH"; ' +
+  `export PATH="$HOME/.local/bin:${BEACON_BIN_DIR}:${LEGACY_BEACON_BIN_DIR}:/usr/local/bin:$PATH"; ` +
   'B="$(command -v beacon)"; ' +
   'echo "bin:$B"; ' +
   'if [ -n "$B" ]; then echo "ver:$("$B" version 2>/dev/null | head -n 1)"; fi; ' +
@@ -414,7 +431,7 @@ function buildBeaconInstallScript() {
   return [
     "set -e",
     "export BEACON_DATA_DIR=" + shq(BEACON_DATA_DIR),
-    "export PATH=\"$HOME/.local/bin:/opt/beacon/bin:/usr/local/bin:$PATH\"",
+    `export PATH="$HOME/.local/bin:${BEACON_BIN_DIR}:${LEGACY_BEACON_BIN_DIR}:/usr/local/bin:$PATH"`,
     "echo '[selfcode] beacon.sh (Agent Beacon) のインストールを開始します…'",
     "if ! command -v beacon >/dev/null 2>&1; then",
     "echo '[selfcode] 公式インストーラ（.deb/.rpm）を試します…'",
@@ -450,7 +467,7 @@ function buildBeaconContainerInstallScript() {
   return [
     "set -e",
     "export BEACON_DATA_DIR=" + shq(BEACON_DATA_DIR),
-    "export PATH=\"$HOME/.local/bin:/opt/beacon/bin:/usr/local/bin:$PATH\"",
+    `export PATH="$HOME/.local/bin:${BEACON_BIN_DIR}:${LEGACY_BEACON_BIN_DIR}:/usr/local/bin:$PATH"`,
     "echo '[selfcode] beacon.sh (Agent Beacon) をコンテナ内にインストールします…'",
     ...BEACON_TARBALL_STEPS,
     "B=\"$(command -v beacon || echo beacon)\"",
@@ -3357,11 +3374,11 @@ function findBin(name, pathStr, extraHome) {
     candidates.push("/usr/local/bin/kilo", "/usr/bin/kilo");
   }
   // beacon.sh (Agent Beacon) の CLI。deb/rpm 経由では /usr/local/bin に、
-  // tarball 経由では ~/.local/bin または /opt/beacon/bin に置かれる。
+  // tarball 経由では ~/.local/bin または workspace/beacon/bin に置かれる。
   if (name === "beacon") {
     const homes = [process.env.HOME || os.homedir(), extraHome].filter(Boolean);
     for (const h of homes) candidates.push(path.join(h, ".local/bin/beacon"));
-    candidates.push("/usr/local/bin/beacon", "/opt/beacon/bin/beacon", "/usr/bin/beacon");
+    candidates.push("/usr/local/bin/beacon", path.join(BEACON_BIN_DIR, "beacon"), path.join(LEGACY_BEACON_BIN_DIR, "beacon"), "/usr/bin/beacon");
   }
   // Hermes Agent CLI。公式インストーラは ~/.local/bin/hermes などに配置する。
   if (name === "hermes") {
@@ -3424,7 +3441,7 @@ const INSTALL_CMDS = {
   // .deb/.rpm が beacon-collector サービスまで構成する）。非対応ディストロでは tarball で導入。
   // BEACON_TARBALL_STEPS / BEACON_ENDPOINT_STEP（beacon.sh 管理セクションで定義）を使い回す。
   beacon: [
-    "export PATH=\"$HOME/.local/bin:/opt/beacon/bin:/usr/local/bin:$PATH\"",
+    `export PATH="$HOME/.local/bin:${BEACON_BIN_DIR}:${LEGACY_BEACON_BIN_DIR}:/usr/local/bin:$PATH"`,
     ...BEACON_TARBALL_STEPS,
     "B=\"$(command -v beacon || echo beacon)\"",
     "$B version",
@@ -4008,7 +4025,7 @@ wss.on("connection", (ws, req) => {
   }
 });
 
-// 旧保存先（/opt/lxd-data/note/selfcode）に置かれていた自己管理データを新ディレクトリへ移行する。
+// 旧保存先に置かれていた自己管理データを新ディレクトリへ移行する。
 // アップデートで新バージョン（v.3.0.0+）が起動しても設定を見失わないための処理。
 // 新側に未作成のファイルだけをコピーし（旧側のファイルは残す）、既存値を壊さない。
 const SELF_MANAGED_CONFIG_FILES = [
@@ -4022,18 +4039,21 @@ const SELF_MANAGED_CONFIG_FILES = [
 
 async function migrateLegacyConfigFiles() {
   for (const name of SELF_MANAGED_CONFIG_FILES) {
-    const from = LEGACY_CONFIG_DIR + "/" + name;
     const to = SELFCODE_CONFIG_DIR + "/" + name;
     try {
       await fsp.access(to);
       continue; // 新側に既にあるファイルは触らない（自分の環境で先に移行済みのケース）
     } catch {}
-    try {
-      const raw = await fsp.readFile(from);
-      await fsp.mkdir(SELFCODE_CONFIG_DIR, { recursive: true });
-      await fsp.writeFile(to, raw);
-      console.log(`[selfcode] migrated config file: ${from} -> ${to}`);
-    } catch {}
+    for (const legacyDir of LEGACY_CONFIG_DIRS) {
+      const from = legacyDir + "/" + name;
+      try {
+        const raw = await fsp.readFile(from);
+        await fsp.mkdir(SELFCODE_CONFIG_DIR, { recursive: true });
+        await fsp.writeFile(to, raw);
+        console.log(`[selfcode] migrated config file: ${from} -> ${to}`);
+        break;
+      } catch {}
+    }
   }
 }
 

@@ -35,6 +35,10 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 INSTALL_DIR="$TARGET_HOME/workspace/easylxd/easylxd-main"
+LXD_POOL_DIR="${LXD_POOL_DIR:-$TARGET_HOME/workspace/easylxd/lxd-pool}"
+LXD_DATA_DIR="${LXD_DATA_DIR:-$TARGET_HOME/workspace/lxd-data}"
+LEGACY_LXD_POOL_DIR="/opt/lxd-pool"
+LEGACY_LXD_DATA_DIR="/opt/lxd-data"
 PORT=3329
 REPO_URL="https://github.com/hirogura/easylxd"
 GIT_BRANCH="main"
@@ -171,8 +175,8 @@ fi
 # --- ディレクトリ ---
 mkdir -p "$INSTALL_DIR"
 
-# --- /opt/lxd-pool・/opt/lxd-data をBtrfsサブボリュームとして事前作成 ---
-# CachyOS既定では /opt は @ サブボリューム内のため、独立サブボリューム化して
+# --- LXD プール・共有データを Btrfs サブボリュームとして事前作成 ---
+# CachyOS既定ではホーム配下も @ サブボリューム内のため、独立サブボリューム化して
 # snapperのシステムスナップショットからコンテナ実体・共有データを除外する。
 # (fstab追記不要。非Btrfs環境では通常ディレクトリになる。lxd-setup.sh側でも
 #  同じ保証を行うため二重化しても安全。空でない既存ディレクトリは保護のため維持。)
@@ -202,20 +206,30 @@ ensure_btrfs_subvolume() {
   echo "Btrfs サブボリューム $dir を作成します..."
   btrfs subvolume create "$dir"
 }
-ensure_btrfs_subvolume "/opt/lxd-pool" || true
-ensure_btrfs_subvolume "/opt/lxd-data" || true
+ensure_btrfs_subvolume "$LXD_POOL_DIR" || true
+ensure_btrfs_subvolume "$LXD_DATA_DIR" || true
 
-# --- /opt/lxd-data ディレクトリ作成と権限設定 ---
-if [ ! -d "/opt/lxd-data" ]; then
-  echo "/opt/lxd-data ディレクトリを作成します..."
-  mkdir -p /opt/lxd-data
+# 旧 /opt 配置にデータが残っていて新置き場が空なら移行する (後方互換)
+for pair in "$LEGACY_LXD_POOL_DIR:$LXD_POOL_DIR" "$LEGACY_LXD_DATA_DIR:$LXD_DATA_DIR"; do
+  legacy="${pair%%:*}"
+  target="${pair##*:}"
+  if [ -d "$legacy" ] && [ -d "$target" ] && [ -z "$(ls -A "$target" 2>/dev/null)" ]; then
+    echo "旧 $legacy のデータを $target へ移行します..."
+    cp -a "$legacy"/. "$target"/ || true
+  fi
+done
+
+# --- 共有データディレクトリ作成と権限設定 ---
+if [ ! -d "$LXD_DATA_DIR" ]; then
+  echo "$LXD_DATA_DIR ディレクトリを作成します..."
+  mkdir -p "$LXD_DATA_DIR"
 fi
 
 # raw.idmap "both 1000 1000" はコンテナ内 UID/GID 1000 をシフトせずホストにそのまま通す設定。
 # ユーザー名の存在有無に依存せず、数値UID/GIDで直接 chown することで確実に権限を合わせる。
-echo "/opt/lxd-data の権限を UID/GID 1000 に設定します..."
-chown -R 1000:1000 /opt/lxd-data
-chmod -R 775 /opt/lxd-data
+echo "$LXD_DATA_DIR の権限を UID/GID 1000 に設定します..."
+chown -R 1000:1000 "$LXD_DATA_DIR"
+chmod -R 775 "$LXD_DATA_DIR"
 
 # --- ソースを配置 ---
 if [ -n "$LOCAL_SRC" ]; then

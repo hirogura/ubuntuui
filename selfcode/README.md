@@ -44,7 +44,7 @@ sudo bash /tmp/install-selfcode.sh
 
 - 既定のインストール先は `~/workspace/selfcode/selfcode-main`（第1引数で変更可: `sudo bash install-selfcode.sh /srv/selfcode`）。ubuntu-UI に同梱されたスクリプトから導入する場合は `SELFCODE_LOCAL_SRC` に同梱ソースを、`SELFCODE_SKIP_SERVE=1` を指定すると別ポートの公開を行わない
 - `opencode` / `freebuff` / `cline` / `kilo` / Antigravity CLI (`agy`) / GitHub Copilot CLI (`copilot`) / `Hermes` が未導入の場合は、ターミナル上のボタンや Hermes パネルから確認のうえインストールできます（Enter または `y` で進む。スクリプト自体は CLI を導入しません）
-- beacon.sh (Agent Beacon) 用のデータ置き場 `/opt/lxd-data/beacon`（`BEACON_DATA_DIR`）を自動作成し、`/etc/environment` と `selfcode.service` に永続化します。CLI 自体は「AI設定 → beacon.sh」カードからオンデマンドでインストールできます（スクリプト自体は beacon を導入しません）
+- beacon.sh (Agent Beacon) 用のデータ置き場 `~/workspace/selfcode/data/beacon`（`BEACON_DATA_DIR`）を自動作成し、`/etc/environment` と `selfcode.service` に永続化します。CLI 自体は「AI設定 → beacon.sh」カードからオンデマンドでインストールできます（スクリプト自体は beacon を導入しません）
 - systemd サービス `selfcode.service` の登録・自動起動も行います
 - **Tailscale を導入済みなら、確認のうえ `tailscale serve` で Tailnet 内のみに公開**します（完了メッセージにアクセス URL を表示）
 - 確認をすべてスキップするには `-y` を付けて実行: `sudo bash install-selfcode.sh -y`
@@ -105,20 +105,20 @@ PORT=3339 npm start
 | `ROOT` | `/` | 編集対象ディレクトリ（例: `ROOT=/home/user/myproject`） |
 | `SELFCODE_USERNAME` / `SELFCODE_PASSWORD` | なし | 設定すると selfcode 自体に Basic 認証を付与 |
 | `SELFCODE_TERM_USER` | 自動検出 | ホスト側ターミナルの既定ユーザー（例: `user`。未指定なら uid 1000 以上の実ユーザーを検出） |
-| `SELFCODE_CONFIG_DIR` | `/opt/lxd-data/selfcode-config` | selfcode が自分で管理するデータ（メモ・ターミナル状態・SSH状態・GitHub設定・テンプレート・Hermes設定）の保存先ディレクトリ。`/opt/lxd-data/note` は別アプリからも見えるため v.3.0.0 から専用ディレクトリに分離。起動時に旧場所 `/opt/lxd-data/note/selfcode` のファイルを自動移行する（`SELFCODE_LEGACY_CONFIG_DIR` で旧場所を変更可） |
-| `SELFCODE_LEGACY_CONFIG_DIR` | `/opt/lxd-data/note/selfcode` | 自動移行元となる旧設定ディレクトリ |
-| `SELFCODE_MEMO` | `/opt/lxd-data/selfcode-config/selfcode-memo.md` | メモパネルの保存先 |
-| `SELFCODE_GITHUB_CONFIG` | `/opt/lxd-data/selfcode-config/selfcode-github.json` | GitHub 連携の設定保存先（設定1/設定2 の2プロファイル分のユーザー名・トークン・登録リポジトリ・コミット設定（git config --global の user.name/user.email）と、アクティブな設定番号。設定切替時は保存済みのコミット設定を自動で gitconfig へ再適用。旧形式の単一設定は設定1に引き継ぐ。トークンはブラウザに返さずサーバー側でのみ使用） |
-| `SELFCODE_TEMPLATES_CONFIG` | `/opt/lxd-data/selfcode-config/selfcode-templates.json` | GitHub パネルの「テンプレート」（`.gitignore` / `AGENTS.md` の文面）の保存先 |
-| `SELFCODE_TERM_STATE` | `/opt/lxd-data/selfcode-config/selfcode-term.json` | ターミナルのペイン構成（分割・cwd・id）の保存先。別のPCから同じ selfcode を開いても同じターミナルプロセスに再接続するために使う |
-| `SELFCODE_SSH_STATE` | `/opt/lxd-data/selfcode-config/selfcode-ssh.json` | 「一時SSH」の状態とバックアップした sshd 設定の保存先 |
-| `SELFCODE_HERMES_CONFIG` | `/opt/lxd-data/selfcode-config/selfcode-hermes.json` | Hermes の Gemini API キー（GOOGLE_API_KEY）の保存先。平文はブラウザに返さず `hasKey` のみ返す |
+| `SELFCODE_CONFIG_DIR` | `~/workspace/selfcode/data/config` | selfcode が自分で管理するデータ（メモ・ターミナル状態・SSH状態・GitHub設定・テンプレート・Hermes設定）の保存先ディレクトリ。`~/workspace/lxd-data/note` は別アプリからも見えるため v.3.0.0 から専用ディレクトリに分離。起動時に旧場所 `~/workspace/lxd-data/note/selfcode` のファイルを自動移行する（`SELFCODE_LEGACY_CONFIG_DIR` で旧場所を変更可） |
+| `SELFCODE_LEGACY_CONFIG_DIR` | `~/workspace/lxd-data/note/selfcode` | 自動移行元となる旧設定ディレクトリ |
+| `SELFCODE_MEMO` | `~/workspace/selfcode/data/config/selfcode-memo.md` | メモパネルの保存先 |
+| `SELFCODE_GITHUB_CONFIG` | `~/workspace/selfcode/data/config/selfcode-github.json` | GitHub 連携の設定保存先（設定1/設定2 の2プロファイル分のユーザー名・トークン・登録リポジトリ・コミット設定（git config --global の user.name/user.email）と、アクティブな設定番号。設定切替時は保存済みのコミット設定を自動で gitconfig へ再適用。旧形式の単一設定は設定1に引き継ぐ。トークンはブラウザに返さずサーバー側でのみ使用） |
+| `SELFCODE_TEMPLATES_CONFIG` | `~/workspace/selfcode/data/config/selfcode-templates.json` | GitHub パネルの「テンプレート」（`.gitignore` / `AGENTS.md` の文面）の保存先 |
+| `SELFCODE_TERM_STATE` | `~/workspace/selfcode/data/config/selfcode-term.json` | ターミナルのペイン構成（分割・cwd・id）の保存先。別のPCから同じ selfcode を開いても同じターミナルプロセスに再接続するために使う |
+| `SELFCODE_SSH_STATE` | `~/workspace/selfcode/data/config/selfcode-ssh.json` | 「一時SSH」の状態とバックアップした sshd 設定の保存先 |
+| `SELFCODE_HERMES_CONFIG` | `~/workspace/selfcode/data/config/selfcode-hermes.json` | Hermes の Gemini API キー（GOOGLE_API_KEY）の保存先。平文はブラウザに返さず `hasKey` のみ返す |
 | `SELFCODE_RESTART_CMD` | `systemctl restart selfcode` | 「リスタート」ボタンが実行するコマンド（Ubuntu / CachyOS ともに systemd のため共通） |
 | `SELFCODE_UPDATE_TIMEOUT` | `900000`（15分） | 「アップデート」ボタンの更新処理タイムアウト（ミリ秒） |
 | `SELFCODE_UPDATE_URL` | 本家 `install-selfcode.sh` の raw URL | 「アップデート」ボタンが取得するインストールスクリプトの URL（フォーク運用時のみ上書き） |
 | `SELFCODE_REPO_URL` | `https://github.com/hirogura/selfcode.git` | インストールスクリプトが clone するリポジトリ（フォーク運用時のみ上書き。`SELFCODE_REPO_URL=... sudo -E bash install-selfcode.sh`） |
 | `OPENCODE_BIN` | `opencode` | opencode バイナリのパス（ターミナル起動時の PATH 解決に使用） |
-| `BEACON_DATA_DIR` | `/opt/lxd-data/beacon` | beacon.sh (Agent Beacon) の記憶データ置き場。ターミナルで動く AI CLI にも引き継がれる |
+| `BEACON_DATA_DIR` | `~/workspace/selfcode/data/beacon` | beacon.sh (Agent Beacon) の記憶データ置き場。ターミナルで動く AI CLI にも引き継がれる |
 | `BEACON_BIN` | `beacon` | beacon CLI バイナリのパス（絶対パス指定可） |
 | `BEACON_HARNESSES` | `opencode,claude,codex,cline` | beacon のエンドポイント設定で計測するハーネス（`beacon endpoint install --harness` の引数） |
 | `BEACON_COLLECTOR_SERVICE` | `beacon-collector` | 「再起動」/「停止」ボタンが操作する beacon-collector サービスの名前 |
@@ -181,7 +181,7 @@ sudo tailscale serve --bg --https=3339 http://127.0.0.1:3339
   - **再起動**： beacon-collector サービス（エンドポイントの常駐プロセス）を再起動
   - **停止**： beacon-collector を停止・無効化して収集をやめます（再開は「再起動」か「再インストール」）
   - **再インストール**： 導入済みでもエンドポイントの書き込み先（`--log-path`）を現在の `BEACON_DATA_DIR` で再設定します（旧環境からの移行や「停止」からの収集再開に使用）
-  - **記憶フォルダを開く**: `BEACON_DATA_DIR`（既定 `/opt/lxd-data/beacon`）をエクスプローラで開く
+  - **記憶フォルダを開く**: `BEACON_DATA_DIR`（既定 `~/workspace/selfcode/data/beacon`）をエクスプローラで開く
   - **インストール**: 公式リリースから CLI を導入し、opencode / claude / codex / cline のセッション記録をローカルに収集するよう設定（進捗は同カードのログ表示に流れます）
   - ターミナルの AI ツールボタンから `beacon` を起動しようとした場合も、未導入なら確認のうえ自動インストールします
 - 右上の **Hermes** ボタンで Hermes Agent パネルを開きます
@@ -195,7 +195,7 @@ sudo tailscale serve --bg --https=3339 http://127.0.0.1:3339
   - 幅調整はエクスプローラと同じく「右の境目を右へドラッグするとそのパネルが広がり、後続が右へ押し出される」方式です。エディタは右の境目、ターミナルは見出し左端の `↔` をドラッグして広げられます（ペインが増えても `↔` から操作できます）
   - **分割**ボタンで列の右端にペインを追加（フォーカス中のターミナルのフォルダを引き継ぐ）。増やした分だけパネルが右へ伸び、メモパネルなどが画面外に押し出されても画面を横スクロールすれば表示できます
   - 各ペインの見出しで **md保存**（内容をテキストで書き出し）・**ユーザー切替**（root ⇔ 一般ユーザー）・**ゴミ箱**（リセットしてルートへ）・**×**（閉じる）
-  - **md保存** を押すと、そのペインの内容（TUI は表示中の画面、通常シェルはスクロールバック込みの履歴）をテキストとして `/opt/lxd-data/selfcode-config/terminalmd/YYYYMMDD-N.md` に保存します（フォルダは自動作成、N は当日の連番）
+  - **md保存** を押すと、そのペインの内容（TUI は表示中の画面、通常シェルはスクロールバック込みの履歴）をテキストとして `~/workspace/selfcode/data/config/terminalmd/YYYYMMDD-N.md` に保存します（フォルダは自動作成、N は当日の連番）
   - ツールバーの**ゴミ箱**でターミナル全体をリフレッシュ（全分割を解除して初期状態に戻す）
   - ターミナルのペイン構成（分割・cwd・id）はサーバー側にも保存されるため、**別のPCから同じ selfcode を開いても同じターミナルセッションに再接続**できます（code-server と同様に、そのまま作業の続きが見えます）
 - ツールバーの **コンテナ** ボタンで LXD / Docker の稼働中コンテナを選択
@@ -253,14 +253,14 @@ rm -rf ~/.hermes ~/.local/bin/hermes /usr/local/bin/hermes   # Hermes（CDP ブ�
 sudo apt purge beacon || sudo dnf remove beacon || sudo rpm -e beacon   # beacon.sh (systemd 環境は beacon-collector も停止)
 sudo systemctl stop beacon-collector 2>/dev/null || true
 rm -f ~/.local/bin/beacon /usr/local/bin/beacon; sudo rm -rf /opt/beacon   # beacon（tarball 導入の場合）
-rm -rf /opt/lxd-data/beacon    # beacon の記憶データ（退避したい場合は先にコピー）
+rm -rf ~/workspace/selfcode/data/beacon    # beacon の記憶データ（退避したい場合は先にコピー）
 ```
 
 ## 補足
 
 - opencode のモデル設定・プロバイダ認証はホスト側の `~/.config/opencode/` を使います。
-- Hermes の Gemini API キーは `SELFCODE_HERMES_CONFIG`（既定 `/opt/lxd-data/selfcode-config/selfcode-hermes.json`）に、起動時モデルと CDP ブラウザの起動モードはブラウザの `localStorage` に保存されます。CDP ブラウザは `http://localhost:9222` で待ち受け、Hermes 専用プロファイル（`~/.hermes/chrome-profile*`）で起動します。
-- beacon.sh (Agent Beacon) の収集データは既定で `/opt/lxd-data/beacon`（`BEACON_DATA_DIR`）にローカル保管されます（ローカルファースト。Beacon Cloud への接続は `beacon login` / `beacon endpoint connect` を明示的に実行した場合に限ります）。
+- Hermes の Gemini API キーは `SELFCODE_HERMES_CONFIG`（既定 `~/workspace/selfcode/data/config/selfcode-hermes.json`）に、起動時モデルと CDP ブラウザの起動モードはブラウザの `localStorage` に保存されます。CDP ブラウザは `http://localhost:9222` で待ち受け、Hermes 専用プロファイル（`~/.hermes/chrome-profile*`）で起動します。
+- beacon.sh (Agent Beacon) の収集データは既定で `~/workspace/selfcode/data/beacon`（`BEACON_DATA_DIR`）にローカル保管されます（ローカルファースト。Beacon Cloud への接続は `beacon login` / `beacon endpoint connect` を明示的に実行した場合に限ります）。
 - 認証情報やデータベースなどの個人情報は `.gitignore` でリポジトリから除外されています。
 
 <img src="image-ph.png" alt="ロゴ画像" width="320">

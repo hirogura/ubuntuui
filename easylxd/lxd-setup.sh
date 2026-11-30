@@ -11,14 +11,25 @@ set -euo pipefail
 #     マッピングを保証。firewalld にも配慮 (ベストエフォート)。
 #   - Ubuntu / Debian 系: LXD は snap で導入 (従来どおり)。
 # 共通:
-#   - Btrfs 環境では /opt/lxd-pool・/opt/lxd-data を独立サブボリューム化
+#   - Btrfs 環境では workspace 配下の lxd-pool・lxd-data を独立サブボリューム化
 #     (snapper のシステムスナップショットから除外するため。非Btrfs 環境や
 #     空でない既存ディレクトリでは何もしない)。
 #   - Btrfs 上ではストレージドライバーに btrfs、それ以外は dir を使う。
 # ============================================================
 
-LXD_POOL_DIR="/opt/lxd-pool"
-LXD_DATA_DIR="/opt/lxd-data"
+# インストール先はプライマリユーザーの workspace 配下に統一する。
+PRIMARY_USER=$(getent passwd 1000 | cut -d: -f1 2>/dev/null || echo "")
+if [[ -z "$PRIMARY_USER" && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+  PRIMARY_USER="$SUDO_USER"
+fi
+if [[ -n "$PRIMARY_USER" ]]; then
+  TARGET_HOME=$(getent passwd "$PRIMARY_USER" | cut -d: -f6)
+else
+  TARGET_HOME="${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}"
+  TARGET_HOME="${TARGET_HOME:-$HOME}"
+fi
+LXD_POOL_DIR="${LXD_POOL_DIR:-$TARGET_HOME/workspace/easylxd/lxd-pool}"
+LXD_DATA_DIR="${LXD_DATA_DIR:-$TARGET_HOME/workspace/lxd-data}"
 
 # ------------------------------------------------------------
 # OS 判別 (/etc/os-release の ID / ID_LIKE で判定)
@@ -147,7 +158,7 @@ cleanup_orphan_pool_subvolumes() {
 # オプション解析
 #   --skip-pool : ストレージプール関連の処理をスキップする。
 #                 サーバアップデート時に UI から実行される場合に指定され、
-#                 default プールが /opt/lxd-pool 以外の既存環境で
+#                 default プールが workspace 配下以外の既存環境で
 #                 プールの削除・再作成が走ってエラー/データ破壊になるのを防ぐ。
 #                 初回インストール時は指定しないため従来通りプールを変更する。
 # ------------------------------------------------------------
@@ -238,7 +249,7 @@ fi
 #    Ubuntu (snap) では自動設定されるが、Arch では手動が必要な場合がある。
 #    LXD は既定でホスト側に約10億個の ID 範囲を要求するため
 #    root:1000000:1000000000 が必要 (ArchWiki 推奨)。
-#    加えて EasyLXD の /opt/lxd-data 共有で使う raw.idmap "both 1000 1000"
+#    加えて EasyLXD の workspace/lxd-data 共有で使う raw.idmap "both 1000 1000"
 #    のため root:1000:1 の委譲も必要。
 # ------------------------------------------------------------
 if [ "$IS_ARCH" = true ]; then
@@ -343,7 +354,7 @@ else
 fi
 
 # ------------------------------------------------------------
-# 7. ストレージプールを /opt/lxd-pool に変更
+# 7. ストレージプールを workspace/easylxd/lxd-pool に変更
 #    Btrfs上ならサブボリューム化 + btrfs ドライバー、非Btrfsなら
 #    通常ディレクトリ + dir ドライバー (Ubuntu の ext4/zfs 等では
 #    従来どおり dir になる)。
@@ -353,10 +364,15 @@ fi
 #    インストールの無限失敗を防ぐ)。
 #    --skip-pool 指定時（サーバアップデート時）はスキップ。
 # ------------------------------------------------------------
-# /opt/lxd-data もプール処理の成否に関わらずサブボリューム化だけは保証する
+# 共有データ (LXD_DATA_DIR) もプール処理の成否に関わらずサブボリューム化だけは保証する
 # (snapper 除外のため。--skip-pool 時も実行される)。
 # 非Btrfs 環境では何もしないため Ubuntu でも安全。
 ensure_btrfs_subvolume "$LXD_DATA_DIR" || true
+# 旧 /opt/lxd-data にデータが残っていて新置き場が空なら移行する (後方互換)
+if [ -d /opt/lxd-data ] && [ -d "$LXD_DATA_DIR" ] && [ -z "$(ls -A "$LXD_DATA_DIR" 2>/dev/null)" ]; then
+  echo "[RUN] 旧 /opt/lxd-data のデータを $LXD_DATA_DIR へ移行します..."
+  cp -a /opt/lxd-data/. "$LXD_DATA_DIR"/ || true
+fi
 if [ -d "$LXD_DATA_DIR" ]; then
   chown -R 1000:1000 "$LXD_DATA_DIR" 2>/dev/null || true
   chmod -R 775 "$LXD_DATA_DIR" 2>/dev/null || true

@@ -15,7 +15,7 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 
-SRC="/opt/ubuntuui/vmmanager"
+SRC="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main/vmmanager"
 NEW_DEST="$TARGET_HOME/workspace/vmmanager/vmmanager-main"
 LEGACY_DEST="/opt/vm-manage"
 NOVNC_DIR="/usr/share/novnc"
@@ -38,6 +38,12 @@ tar -C "$SRC" \
 if [[ -d "$SRC/novnc/core" && -d "$NOVNC_DIR" ]]; then
   echo "noVNC を反映します: $NOVNC_DIR"
   cp -a "$SRC/novnc/." "$NOVNC_DIR/"
+fi
+
+if [[ -f "$SRC/vm-manage.service" && -d /etc/systemd/system ]]; then
+  sed "s|__VMMANAGER_DIR__|$DEST|g" "$SRC/vm-manage.service" \
+    > /etc/systemd/system/vm-manage.service
+  systemctl daemon-reload
 fi
 
 systemctl restart vm-manage.service

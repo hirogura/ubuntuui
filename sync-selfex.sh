@@ -16,7 +16,7 @@ else
   TARGET_HOME="${TARGET_HOME:-$HOME}"
 fi
 
-SRC="/opt/ubuntuui/selfex"
+SRC="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main/selfex"
 NEW_DEST="$TARGET_HOME/workspace/selfex/selfex-main"
 LEGACY_DEST="/opt/selfex"
 

@@ -17,7 +17,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
       </div>
       <div class="logo-info">
-        <span class="logo-text">ubuntu-UI<span class="logo-version">v.4.2.0</span></span>
+        <span class="logo-text">ubuntu-UI<span class="logo-version">v.4.3.0</span></span>
         <span class="logo-hostname" id="sidebar-hostname">...</span>
       </div>
     </div>
@@ -753,8 +753,8 @@
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:0.35rem;margin-top:0.5rem;align-items:center;">
                 <span class="muted" style="font-size:0.75rem;">テンプレート:</span>
-                <button type="button" class="btn btn-secondary" onclick="addTimeshiftExcludePath('/opt/lxd-pool/**')" title="LXD コンテナのストレージを除外" style="padding:0.25rem 0.6rem;font-size:0.75rem;font-family:monospace;">/opt/lxd-pool/**</button>
-                <button type="button" class="btn btn-secondary" onclick="addTimeshiftExcludePath('/vm')" title="仮想マシンのディスクイメージを除外" style="padding:0.25rem 0.6rem;font-size:0.75rem;font-family:monospace;">/vm</button>
+                <button type="button" class="btn btn-secondary" onclick="addTimeshiftExcludePath('/home/*/workspace/easylxd/lxd-pool/**')" title="LXD コンテナのストレージを除外" style="padding:0.25rem 0.6rem;font-size:0.75rem;font-family:monospace;">~/workspace/easylxd/lxd-pool/**</button>
+                <button type="button" class="btn btn-secondary" onclick="addTimeshiftExcludePath('/home/*/workspace/vmmanager/vm/**')" title="仮想マシンのディスクイメージを除外" style="padding:0.25rem 0.6rem;font-size:0.75rem;font-family:monospace;">~/workspace/vmmanager/vm/**</button>
                 <button type="button" class="btn btn-secondary" onclick="addTimeshiftExcludePath('/root/.cache/**')" title="root のキャッシュを除外" style="padding:0.25rem 0.6rem;font-size:0.75rem;font-family:monospace;">/root/.cache/**</button>
               </div>
               <p class="muted" style="margin:0.4rem 0 0;font-size:0.75rem;">※ 「/パス/**」のように指定するとフォルダ配下全体が除外されます</p>
@@ -968,6 +968,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=44"></script>
+  <script src="/static/app.js?v=45"></script>
 </body>
 </html>

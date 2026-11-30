@@ -39,7 +39,7 @@ else
 fi
 DEFAULT_DIR="$TARGET_HOME/workspace/selfcode/selfcode-main"
 # beacon.sh (Agent Beacon) のデータ置き場。BEACON_DATA_DIR 環境変数で上書き可（sudo -E で引き継ぎ）
-BEACON_DATA_DIR="${BEACON_DATA_DIR:-/opt/lxd-data/beacon}"
+BEACON_DATA_DIR="${BEACON_DATA_DIR:-$TARGET_HOME/workspace/selfcode/data/beacon}"
 
 # ---- 引数解析 ----
 INSTALL_DIR="$DEFAULT_DIR"
@@ -181,7 +181,8 @@ if [ -d /etc/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
   UNIT_DST="/etc/systemd/system/selfcode.service"
   # インストール先に関わらず WorkingDirectory / ExecStart を実際のパスに置き換える
   tmp="$(mktemp)"
-  sed "s|__SELFCODE_DIR__|$INSTALL_DIR|g" "$UNIT_SRC" > "$tmp"
+  sed -e "s|__SELFCODE_DIR__|$INSTALL_DIR|g" \
+      -e "s|__BEACON_DATA_DIR__|$BEACON_DATA_DIR|g" "$UNIT_SRC" > "$tmp"
   maybe_sudo install -m 644 "$tmp" "$UNIT_DST"
   rm -f "$tmp"
   maybe_sudo systemctl daemon-reload
@@ -204,9 +205,14 @@ fi
 maybe_sudo mkdir -p "$BEACON_DATA_DIR"
 info "beacon.sh データ置き場を確保しました: $BEACON_DATA_DIR"
 # /etc/environment に永続化（systemd / シェルの両方で BEACON_DATA_DIR を参照できるようにする）
-if [ -d /etc ] && ! grep -q '^BEACON_DATA_DIR=' /etc/environment 2>/dev/null; then
-  info "BEACON_DATA_DIR を /etc/environment に永続化中..."
-  maybe_sudo sh -c "printf 'BEACON_DATA_DIR=%s\n' '$BEACON_DATA_DIR' >> /etc/environment"
+if [ -d /etc ]; then
+  if grep -q '^BEACON_DATA_DIR=' /etc/environment 2>/dev/null; then
+    info "BEACON_DATA_DIR を /etc/environment で更新中..."
+    maybe_sudo sed -i "s|^BEACON_DATA_DIR=.*|BEACON_DATA_DIR=$BEACON_DATA_DIR|" /etc/environment
+  else
+    info "BEACON_DATA_DIR を /etc/environment に永続化中..."
+    maybe_sudo sh -c "printf 'BEACON_DATA_DIR=%s\n' '$BEACON_DATA_DIR' >> /etc/environment"
+  fi
 fi
 
 # ---- Tailscale serve（自動設定。ubuntu-UI 経由では不要なためスキップ可） ----

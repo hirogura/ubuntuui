@@ -8,7 +8,7 @@ Type=simple
 WorkingDirectory=__VENTOYUI_DIR__
 ExecStart=/usr/bin/python3 __VENTOYUI_DIR__/app.py
 Restart=on-failure
-# USB 書き込み・/opt/ventoy 作成のため root 実行を想定
+# USB 書き込み・ventoy ディレクトリ作成のため root 実行を想定
 User=root
 
 [Install]

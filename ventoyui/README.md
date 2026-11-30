@@ -5,7 +5,7 @@ GUI相当の設定をブラウザから行える。
 
 - バインド: `127.0.0.1:3363` (LAN内には公開せず、Tailscale Serve経由でhttps公開)
 - ファビコン: USBメモリをイメージした `favicon.svg` を配信 (`/` と `/favicon.svg`・`/favicon.ico` に対応)
-- Ventoy ダウンロード先: `/opt/ventoy` (ボタンで作成・展開)
+- Ventoy ダウンロード先: `~/workspace/ventoyui/ventoy` (ボタンで作成・展開)
 - 対象: USBドライブ (プルダウン) / イメージファイル (`ventoy.qcow2` 等の任意パス)。
   イメージへの書き込みは qcow2→nbd・raw→loop でブロックデバイス接続してから
   `Ventoy2Disk.sh` を実行。nbd/loop が無い環境では `VentoyWorker.sh` と等価の
@@ -59,7 +59,7 @@ GUI相当の設定をブラウザから行える。
 
 ```bash
 # 直接起動
-sudo python3 /opt/ventoy-ui/app.py
+sudo python3 ~/workspace/ventoyui/ventoyui-main/app.py
 # http://127.0.0.1:3363 にアクセス (または Tailscale Serve経由で https アクセス)
 
 # Tailscale Serveでhttps公開 (既存のServe設定は残したまま3363のみ追加)
@@ -67,7 +67,7 @@ tailscale serve --bg --https=3363 http://127.0.0.1:3363
 tailscale serve status  # 既存の3339/3355/3362/8090等が残っていることを確認
 
 # systemd で常駐 (推奨)
-sudo cp /opt/ventoy-ui/ventoy-ui.service /etc/systemd/system/
+sudo cp ~/workspace/ventoyui/ventoyui-main/ventoy-ui.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now ventoy-ui
 ```

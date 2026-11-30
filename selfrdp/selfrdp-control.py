@@ -19,7 +19,27 @@ REPO_DIR = HERE
 VERSION = "v.0.9.0"
 SERVICES = ["selfrdp.service", "devolutions-gateway.service", "nginx.service"]
 
-DATA_DIR = os.environ.get("SELFRDP_DATA_DIR", "/opt/selfrdp-data")
+def _primary_home():
+    try:
+        import pwd
+        return pwd.getpwuid(1000).pw_dir
+    except (KeyError, ImportError):
+        return os.path.expanduser("~")
+
+
+WORKSPACE = os.environ.get("CACHY_WORKSPACE") or os.path.join(_primary_home(), "workspace")
+DEFAULT_DATA_DIR = os.path.join(WORKSPACE, "selfrdp", "selfrdp-data")
+# 旧インストール互換: 新置き場が無く旧 /opt にデータがあればそちらを使う
+LEGACY_DATA_DIR = "/opt/selfrdp-data"
+
+
+def _default_data_dir():
+    if os.path.isdir(DEFAULT_DATA_DIR) or not os.path.isdir(LEGACY_DATA_DIR):
+        return DEFAULT_DATA_DIR
+    return LEGACY_DATA_DIR
+
+
+DATA_DIR = os.environ.get("SELFRDP_DATA_DIR") or _default_data_dir()
 PROFILES_FILE = os.path.join(DATA_DIR, "profiles.json")
 
 

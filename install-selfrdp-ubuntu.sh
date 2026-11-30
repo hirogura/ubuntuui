@@ -10,13 +10,24 @@
 #     ubuntu-UI (3355) が行うため、ブラウザから見えるポートは 3355 のまま
 #
 #   実行場所: ubuntu-UI を稼働させている PC (root)
-#   使い方:   sudo bash /opt/ubuntuui/install-selfrdp-serv.sh
+#   使い方:   sudo bash ~/workspace/ubuntuui/ubuntuui-main/install-selfrdp-ubuntu.sh
 # =============================================================================
 set -Eeuo pipefail
 
-SR_DIR="/opt/selfrdp"
-SR_SRC="/opt/ubuntuui/selfrdp"
-SR_DATA_DIR="/opt/selfrdp-data"
+# インストール先とデータ置き場はプライマリユーザーの workspace 配下に統一する。
+PRIMARY_USER=$(getent passwd 1000 | cut -d: -f1 2>/dev/null || echo "")
+if [[ -z "$PRIMARY_USER" && -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+  PRIMARY_USER="$SUDO_USER"
+fi
+if [[ -n "$PRIMARY_USER" ]]; then
+  TARGET_HOME=$(getent passwd "$PRIMARY_USER" | cut -d: -f6)
+else
+  TARGET_HOME="${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}"
+  TARGET_HOME="${TARGET_HOME:-$HOME}"
+fi
+SR_DIR="$TARGET_HOME/workspace/selfrdp/selfrdp-main"
+SR_SRC="$TARGET_HOME/workspace/ubuntuui/ubuntuui-main/selfrdp"
+SR_DATA_DIR="$TARGET_HOME/workspace/selfrdp/selfrdp-data"
 DGW_CFG_DIR="/etc/devolutions-gateway"
 DGW_PORT="7171"
 SR_API_PORT="7172"
@@ -132,6 +143,11 @@ EOF
 # ---------------------------------------------------- SelfRDP 制御 API / 接続先データ
 log "SelfRDP の制御 API と接続先データを設定します"
 install -d -m 0700 "$SR_DATA_DIR"
+if [[ ! -f "$SR_DATA_DIR/profiles.json" && -f /opt/selfrdp-data/profiles.json ]]; then
+  log "旧 /opt/selfrdp-data のプロファイルを移行します"
+  cp -a /opt/selfrdp-data/profiles.json "$SR_DATA_DIR/profiles.json"
+  chmod 0600 "$SR_DATA_DIR/profiles.json"
+fi
 if [[ ! -f "$SR_DATA_DIR/profiles.json" ]]; then
   printf '{"profiles":[]}\n' > "$SR_DATA_DIR/profiles.json"
   chmod 0600 "$SR_DATA_DIR/profiles.json"
@@ -147,6 +163,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=$SR_DIR
 Environment=SELFRDP_API_PORT=$SR_API_PORT
+Environment=SELFRDP_DATA_DIR=$SR_DATA_DIR
 ExecStart=/usr/bin/python3 $SR_DIR/selfrdp-control.py
 Restart=always
 RestartSec=3
