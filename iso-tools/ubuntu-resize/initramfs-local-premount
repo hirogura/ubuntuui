@@ -171,6 +171,15 @@ while IFS='=' read -r _k _v; do
 		ROOT_NEW_SECTORS) ROOT_NEW_SECTORS="$_v" ;;
 		ROOT_NEW_BLOCKS) ROOT_NEW_BLOCKS="$_v" ;;
 		ROOT_MARGIN_BLOCKS) ROOT_MARGIN_BLOCKS="$_v" ;;
+		MODE) MODE="$_v" ;;
+		VG_NAME) VG_NAME="$_v" ;;
+		LV_NAME) LV_NAME="$_v" ;;
+		PV_NODE) PV_NODE="$_v" ;;
+		PV_PART) PV_PART="$_v" ;;
+		PE_SIZE_BYTES) PE_SIZE_BYTES="$_v" ;;
+		LV_NEW_BYTES) LV_NEW_BYTES="$_v" ;;
+		PV_NEW_BYTES) PV_NEW_BYTES="$_v" ;;
+		SECTOR_SIZE) SECTOR_SIZE="$_v" ;;
 		ISO_PART) ISO_PART="$_v" ;;
 		ISO_START) ISO_START="$_v" ;;
 		ISO_SECTORS) ISO_SECTORS="$_v" ;;
@@ -200,8 +209,23 @@ _cur_uuid=$(blkid -s UUID -o value "${ROOT}" 2>/dev/null)
 [ -b "${ROOT}" ] || fail_before_change "root device ${ROOT} がありません"
 [ -b "${DISK}" ] || fail_before_change "disk ${DISK} がありません"
 
+if [ "${MODE:-plain}" = "lvm" ]; then
+	[ -n "${PV_NODE:-}" ] && [ -n "${PV_PART:-}" ] && [ -n "${LV_NEW_BYTES:-}" ] || \
+		fail_before_change "job に LVM 用情報がありません"
+	is_num "${PV_PART}" || fail_before_change "job の PV_PART が不正です"
+	is_num "${LV_NEW_BYTES}" || fail_before_change "job の LV_NEW_BYTES が不正です"
+	{ command -v lvm >/dev/null 2>&1 || command -v lvresize >/dev/null 2>&1 || [ -x /usr/sbin/lvm ]; } || \
+		fail_before_change "initramfs に lvm コマンドがありません"
+	[ -b "${PV_NODE}" ] || fail_before_change "PV デバイス ${PV_NODE} がありません"
+fi
+
 DISK_NAME=$(basename "${DISK}")
-PART_NAME=$(basename "${ROOT}")
+if [ "${MODE:-plain}" = "lvm" ]; then
+	# 縮小対象パーティションは PV パーティション
+	PART_NAME=$(basename "${PV_NODE}")
+else
+	PART_NAME=$(basename "${ROOT}")
+fi
 CUR_START=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/start" 2>/dev/null)
 CUR_SECTORS=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/size" 2>/dev/null)
 is_num "${CUR_START}" && is_num "${CUR_SECTORS}" || fail_before_change "現在サイズを取得できません"
@@ -232,6 +256,42 @@ if [ "${CUR_BLOCKS}" -gt "${ROOT_NEW_BLOCKS}" ]; then
 	fsck_root || fail_resume "縮小後の e2fsck が失敗しました"
 elif [ "${CUR_BLOCKS}" -ne "${ROOT_NEW_BLOCKS}" ]; then
 	fail_before_change "FS サイズが想定外です current=${CUR_BLOCKS} expected=${ROOT_NEW_BLOCKS}"
+fi
+
+# ---- 1b. (LVM の場合のみ) ルート LV と PV を縮小 ----
+# 順序: FS縮小 (済) -> LV縮小 -> PV縮小 -> パーティション縮小 の順を守る。
+if [ "${MODE:-plain}" = "lvm" ]; then
+	case "${SECTOR_SIZE:-}" in
+		''|*[!0-9]*) SECTOR_SIZE=512 ;;
+	esac
+	LVM_BIN=$(command -v lvm 2>/dev/null || echo /usr/sbin/lvm)
+
+	CUR_LV_BYTES=$("${LVM_BIN}" lvs --noheadings --units b --nosuffix -o lv_size "${ROOT}" 2>/dev/null | tr -d '[:space:]')
+	is_num "${CUR_LV_BYTES}" || fail_resume "LV サイズを取得できませんでした (lvs)"
+	if [ "${CUR_LV_BYTES}" -gt "${LV_NEW_BYTES}" ]; then
+		NEW_MIB=$((LV_NEW_BYTES / 1048576))
+		logmsg "ルート LV を ${NEW_MIB}MiB に縮小中..."
+		"${LVM_BIN}" lvresize -f -L "${NEW_MIB}M" "${ROOT}" >>"${LOG}" 2>&1 || \
+			fail_resume "lvresize によるルート LV 縮小に失敗しました"
+		sync 2>/dev/null
+		CUR_LV_BYTES=$("${LVM_BIN}" lvs --noheadings --units b --nosuffix -o lv_size "${ROOT}" 2>/dev/null | tr -d '[:space:]')
+		[ "${CUR_LV_BYTES}" = "${LV_NEW_BYTES}" ] || \
+			fail_resume "LV 縮小後のサイズが想定外です current=${CUR_LV_BYTES} expected=${LV_NEW_BYTES}"
+	elif [ "${CUR_LV_BYTES}" -ne "${LV_NEW_BYTES}" ]; then
+		fail_resume "LV サイズが想定外です current=${CUR_LV_BYTES} expected=${LV_NEW_BYTES}"
+	fi
+
+	PV_NEW_BYTES=$((ROOT_NEW_SECTORS * SECTOR_SIZE))
+	CUR_PV_SECTORS=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/size" 2>/dev/null)
+	is_num "${CUR_PV_SECTORS}" || fail_resume "PV サイズを取得できませんでした"
+	CUR_PV_BYTES=$((CUR_PV_SECTORS * SECTOR_SIZE))
+	if [ "${CUR_PV_BYTES}" -gt "${PV_NEW_BYTES}" ]; then
+		PV_NEW_MIB=$((PV_NEW_BYTES / 1048576))
+		logmsg "PV を ${PV_NEW_MIB}MiB に縮小中..."
+		"${LVM_BIN}" pvresize --size "${PV_NEW_MIB}M" "${PV_NODE}" >>"${LOG}" 2>&1 || \
+			fail_resume "pvresize が失敗しました。他の LV のエクステントが PV 末尾にある場合は、起動後にオンラインで pvmove してから再起動してください (job は残り次回起動で再開します)"
+		sync 2>/dev/null
+	fi
 fi
 
 # ---- 2. パーティションを縮小 (必要な場合のみ) ----

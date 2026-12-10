@@ -43,6 +43,17 @@ if [ -f /etc/mke2fs.conf ]; then
 	mkdir -p "${DESTDIR}/etc"
 	cp -p /etc/mke2fs.conf "${DESTDIR}/etc/mke2fs.conf"
 fi
+# LVM ルートの場合に premount 側が使う (通常パーティション環境に無くてもよい)
+if [ -x /usr/sbin/lvm ]; then
+	copy_exec /usr/sbin/lvm
+	mkdir -p "${DESTDIR}/etc/lvm"
+	if [ -f /etc/lvm/lvm.conf ]; then
+		cp -p /etc/lvm/lvm.conf "${DESTDIR}/etc/lvm/lvm.conf" 2>/dev/null || true
+	fi
+	for _lvcent in pvresize lvresize pvs lvs vgs; do
+		ln -sf lvm "${DESTDIR}/usr/sbin/${_lvcent}" 2>/dev/null || true
+	done
+fi
 copy_exec /sbin/e2fsck
 copy_exec /sbin/blkid
 copy_exec /sbin/partprobe

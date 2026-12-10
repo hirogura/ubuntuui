@@ -5498,6 +5498,20 @@ async def _root_is_last_partition() -> tuple[bool | None, str, str]:
         root_fstype = fst_res["stdout"].strip()
         if not root_src.startswith("/dev/"):
             return None, root_fstype, ""
+        # LVM ルートの場合は単一 PV パーティションを形状判定の対象にする
+        lv_res = await run_cmd(
+            f"lvs --noheadings --separator ' ' -o vg_name {shlex.quote(root_src)} 2>/dev/null", timeout=5)
+        if lv_res["returncode"] == 0:
+            vg_lines = [l.strip() for l in lv_res["stdout"].splitlines() if l.strip()]
+            if vg_lines:
+                vg_name = vg_lines[0].split()[0]
+                pv_res = await run_cmd(
+                    f"pvs --noheadings --select vgname={shlex.quote(vg_name)} -o pv_name 2>/dev/null",
+                    timeout=5)
+                pv_nodes = [l.strip() for l in pv_res["stdout"].splitlines() if l.strip()]
+                if len(pv_nodes) != 1:
+                    return None, root_fstype, ""
+                root_src = pv_nodes[0]
         pk_res = await run_cmd(f"lsblk -ndo PKNAME {shlex.quote(root_src)}", timeout=5)
         disk_name = pk_res["stdout"].strip().splitlines()[0].strip() if pk_res["stdout"].strip() else ""
         if not disk_name:
