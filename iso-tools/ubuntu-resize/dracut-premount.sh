@@ -327,11 +327,13 @@ if [ "${MODE:-plain}" = "lvm" ]; then
 fi
 
 # ---- 2. パーティションを縮小 (必要な場合のみ) ----
+# LVM 環境では LV がアクティブなため sfdisk が「使用中」で止まる。
+# この時点ではルート FS は未マウント (オフライン縮小済み) が保証できるため --force で上書きする。
 CUR_SECTORS=$(part_sectors_info "${PART_DEV}" size)
 if [ "${CUR_SECTORS}" = "${ROOT_OLD_SECTORS}" ]; then
 	CHANGED=1
 	logmsg "パーティション ${ROOT_PART} を ${ROOT_NEW_SECTORS} sectors に縮小中..."
-	printf 'size=%s\n' "${ROOT_NEW_SECTORS}" | "${SFDISK}" -N "${ROOT_PART}" "${DISK}" >>"${LOG}" 2>&1 || \
+	printf 'size=%s\n' "${ROOT_NEW_SECTORS}" | "${SFDISK}" --force -N "${ROOT_PART}" "${DISK}" >>"${LOG}" 2>&1 || \
 		fail_resume "sfdisk によるパーティション縮小に失敗しました"
 	sync 2>/dev/null
 elif [ "${CUR_SECTORS}" != "${ROOT_NEW_SECTORS}" ]; then
@@ -344,7 +346,7 @@ if ! "${SFDISK}" -d "${DISK}" 2>/dev/null | grep -Eq "start=[[:space:]]*${ISO_ST
 	CHANGED=1
 	logmsg "ISO パーティションを作成中 (start=${ISO_START} size=${ISO_SECTORS})..."
 	printf 'start=%s,size=%s,type=linux,name="iso"\n' "${ISO_START}" "${ISO_SECTORS}" | \
-		"${SFDISK}" --append "${DISK}" >>"${LOG}" 2>&1 || \
+		"${SFDISK}" --force --append "${DISK}" >>"${LOG}" 2>&1 || \
 		fail_resume "sfdisk による ISO パーティション作成に失敗しました"
 	sync 2>/dev/null
 fi
