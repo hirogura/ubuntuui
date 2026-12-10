@@ -1,0 +1,132 @@
+# ubuntu-isopart バンドル (/iso パーティション作成予約)
+
+Ubuntu (ext4ルート) のパーティションを縮小し、ディスク後半に ISO 保存用
+(ext4、ラベル `iso`、マウント先 `/iso`) パーティションを作成する一式です。
+起動中のターミナルで容量を予約し、**次回起動時 (initramfs、ルート未マウント時)** に
+ext4 の縮小とパーティション作成を自動実行します。
+
+ubuntu-UI の「GRUB編集」タブにある「/iso 状態」カードからも利用できます
+(計画の確認→作成の予約→(必要なら)予約の取消)。実際の縮小・作成は再起動時に
+initramfs が行うため、再起動の実行タイミングはユーザー自身が選んでください。
+
+## ファイル
+
+| ファイル | 役割 |
+|---|---|
+| `reserve.sh` | 起動中に実行。容量計算、hook/premount の設置、initramfs 再構築、作業指示 `job` の記録 |
+| `initramfs-hook` | initramfs に `resize2fs` / `sfdisk` / 本物 `mke2fs` 等を同梱する |
+| `initramfs-local-premount` | 次回起動時に実際に縮小・作成・フォーマットを行う |
+| `README.md` | この手順書 |
+
+この一式は ubuntu-UI リポジトリに同梱されています。インストール先では
+`~/workspace/ubuntuui/ubuntuui-main/iso-tools/ubuntu-resize/` から利用できます
+(ターミナルから直接実行する場合も同ディレクトリで行います)。
+
+## 前提条件 (対象環境)
+
+次をすべて満たす環境でのみ実行できます (満たさない場合は `reserve.sh` が安全に停止します)。
+
+- Debian系 (Ubuntu 等) で **initramfs-tools** を使用している
+- ルートファイルシステムが **ext4**
+- ディスクが **GPT** で、ルートパーティションが**ディスク最後尾のパーティション**
+- LUKS / LVM / Btrfs / XFS ルートではない
+- 十分な空き容量 (縮小後も FS最小サイズ + 2GiB以上の余裕が必要)
+
+確認コマンド:
+
+```sh
+lsblk -o NAME,SIZE,TYPE,PTTYPE,FSTYPE,MOUNTPOINTS
+findmnt -n -o SOURCE,FSTYPE /
+```
+
+## 手順 (ターミナルから直接行う場合)
+
+### 0. 準備
+
+- 対象ディスクのバックアップを取得する (必須)
+- ノートPC等は電源に接続する
+
+### 1. 計画を確認する (何も変更しない)
+
+```sh
+cd ~/workspace/ubuntuui/ubuntuui-main/iso-tools/ubuntu-resize
+sudo ./reserve.sh --dry-run 10G
+```
+
+表示される「縮小後」サイズと ISO パーティション位置を確認します。
+(`10G` の部分を希望サイズに変えます。例: `20G`、`512M`。2GiB以上)
+
+### 2. 予約する
+
+```sh
+sudo ./reserve.sh 10G
+```
+
+対話プロンプトで `yes` と入力します (スクリプト実行時は `--yes` を付けて省略可能)。
+この時点ではまだパーティションは縮小されません。行われるのは以下です。
+
+- `sfdisk -d` の出力を `/root/ubuntu-isopart/partition-table.<日時>.txt` に保存
+- `/etc/initramfs-tools/hooks/ubuntu-isopart` と
+  `/etc/initramfs-tools/scripts/local-premount/ubuntu-isopart` を設置
+- `update-initramfs -u -k all` で全カーネル分の initramfs を再構築し、
+  `lsinitramfs` で同梱ツール (`resize2fs` / `sfdisk` / `ubuntu-mke2fs`) を検証
+- `/etc/ubuntu-isopart/job` に作業指示を記録
+
+swapファイル (例: `/swapfile`) がある場合は原則そのまま。
+大きく縮めたい場合のみ `--drop-swapfile` を付けてください (fstabを修正します)。
+
+### 3. 再起動する
+
+```sh
+sudo reboot
+```
+
+再起動中、initramfs が次を自動実行します。
+
+1. ルートを一時マウントして `job` と UUID を検証
+2. アンマウント → `e2fsck` → `resize2fs` で FS を縮小 → `e2fsck`
+3. `sfdisk -N` でパーティションを縮小 (開始位置・UUIDは不変)
+4. `sfdisk --append` で後半にパーティションを作成
+5. 本物の `mke2fs` で ext4 (ラベル `iso`) にフォーマット
+6. `/etc/fstab` へ `/iso` を登録し、`job` を削除して通常起動
+
+**途中で電源を切らないでください。** 途中で中断しても現在の状態から
+次回起動時に続きが再開されます。
+
+### 4. 結果を確認する
+
+```sh
+lsblk -f                 # ルートが縮小され、後半に ext4 ラベル iso ができている
+df -h / /iso             # /iso がマウントされている
+findmnt /iso
+grep iso /etc/fstab
+cat /var/log/ubuntu-isopart.log
+ls /etc/ubuntu-isopart/   # job が消えていること
+```
+
+`/iso` は root 所有のため、ISOファイルの配置は `sudo cp` 等で行います
+(ubuntu-UI の ISOダウンロード機能は root で書き込みます)。
+
+## 中止・失敗時
+
+- 再起動前に中止: `sudo ./reserve.sh --cancel`
+- 縮小前の検証に失敗した場合はパーティションを一切変更せず、
+  `/etc/ubuntu-isopart/job.failed` に退避され、通常起動します。
+  理由は `/var/log/ubuntu-isopart.log` に記録されます。
+- 縮小開始後に失敗した場合は `job` が残り、次回起動時に続きから再開されます。
+
+## 戻し方 (完了後)
+
+1. `/iso` をアンマウントし、`/etc/fstab` の該当行を削除
+2. initramfs 上 (または Live USB から) `resize2fs` で FS を元のサイズに戻してから、
+   `sfdisk` でパーティションを元に戻す (FS より先にパーティションを小さくしないこと)。
+   バックアップした `partition-table.<日時>.txt` を使えます
+3. swapファイルを削除していた場合は再作成してください
+
+## 制限事項
+
+- 対応するのは「初回の作成のみ」です。作成後はルートの後ろに iso パーティションが
+  あるため、追加の縮小には未対応です (iso パーティションの移動・再作成が必要)。
+- カーネルを複数併用する環境では全 initrd が再構築されます。
+- initramfs 内の `mke2fs` は BusyBox アプレットの場合があるため、本物のバイナリを
+  `ubuntu-mke2fs` として同梱する方式にしています (hook 側で BusyBox リンクを除去)。

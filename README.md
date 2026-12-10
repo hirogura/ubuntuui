@@ -62,7 +62,7 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 | Wi-Fi管理 | 周囲のWi-Fiスキャン・接続（パスワード入力）・切断・設定削除（forget）・Wi-Fi機能の有効/無効切替 |
 | ディスク情報 | パーティション・マウント・ファイルシステム・使用率の情報表示専用ページ（操作は Disk Manager で実施） |
 | Disk Manager | 同梱ソースからオンデマンド導入。パーティションのマウント（一時/永続）・作成・拡張・削除、LVM (VG/LV) の作成・リサイズ・削除。右ペインの専用ページに `/diskmanager/` プロキシ経由で埋め込み表示 |
-| GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、GRUB設定バックアップのクリーンアップ、次回起動時のみGRUBメニューを表示。ISOは `/iso` 内のものを検索するほか、WebからUbuntu ISO（releases.ubuntu.com）や任意URLのISOをダウンロード（進捗表示・キャンセル対応）可能。EFIブートエントリーの参考表示もあり |
+| GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、GRUB設定バックアップのクリーンアップ、次回起動時のみGRUBメニューを表示。ISOは `/iso` 内のものを検索するほか、WebからUbuntu ISO（releases.ubuntu.com）や任意URLのISOをダウンロード（進捗表示・キャンセル対応）可能。EFIブートエントリーの参考表示もあり。「/iso 状態」カードでは /iso パーティションと ISO ファイル、Clonezilla 登録状態を表示し、/iso 未マウント時は同梱スクリプト (ubuntu-resize) でディスク後半への /iso パーティション作成を計画確認・予約・取消できます (再起動時に initramfs が ext4 ルートを縮小して作成) |
 | 連携アプリ (selfEx / selfcode / Easy LXD / VM Manager) | 各アプリを同梱ソースからオンデマンド導入。未インストールなら確認ダイアログ後にターミナルでインストール。導入後は右ペインの専用ページに各アプリのプロキシ経由で埋め込み表示 (別ポート不要) |
 | リモート操作 | 同梱の SelfRDP の IronRDP WASM クライアントを内蔵。この PC (127.0.0.1:3389) 専用で、ユーザー名・任意パスワード・解像度を指定して接続。表示は「縮小して全体表示」(既定) / 「ウィンドウに合わせる」 / 「原寸大」から選択。方式は自動判定、描画は軽量化固定。接続中は半角/全角・変換・無変換・Ctrl+Alt+Del・Win・Alt+Tab の特殊キーを送信可能。未導入時はターミナルでインストール |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロード（進捗・キャンセル対応）にも対応 |
@@ -141,6 +141,12 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 | libvirt の default プール | `~/workspace/vmmanager/vm/` |
 | SelfRDP の接続先プロファイル | `~/workspace/selfrdp/selfrdp-data/` |
 | Ventoy ダウンロード先 | `~/workspace/ventoyui/ventoy/` |
+
+同梱スクリプト置き場 (`iso-tools/`):
+
+| スクリプト | 内容 |
+|-----------|------|
+| `iso-tools/ubuntu-resize/` | ディスク後半に /iso パーティションを作成する予約スクリプト一式 (initramfs フック込み)。GRUB編集の「/iso 状態」カードから実行 |
 
 旧インストール先 (`/opt/lxd-data/selfcode` / `/opt/diskmanager` / `/opt/selfex` / `/opt/vm-manage` / `/opt/easy-lxd` / `/opt/selfrdp` / `/opt/ventoy-ui`) もインストール済みとして扱い、旧データがある環境では自動的に新置き場へ移行します。
 

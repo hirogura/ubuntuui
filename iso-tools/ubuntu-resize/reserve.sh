@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+#
+# reserve.sh - Ubuntu (ext4ルート) 用 ISO パーティション作成の「予約」
+#
+# cachy-ui の scripts/create-isopart.sh は Btrfs をオンライン縮小するが、
+# ext4 はオンライン縮小できない (resize2fs(8): "shrink an unmounted file
+# system")。そのため本スクリプトはオンラインでは縮小せず、
+#   - initramfs への実行時フック (resize2fs/sfdisk 同梱) の設置
+#   - /etc/ubuntu-isopart/job への一回限りの作業指示の記録
+# だけを行い、実際の縮小は次回起動時 initramfs (ルート未マウント) で行う。
+#
+# 使い方:
+#   sudo ./reserve.sh 10G            # 10GiB の ISO パーティションを予約
+#   sudo ./reserve.sh 10G --drop-swapfile
+#   sudo ./reserve.sh --dry-run 10G  # 計画だけ表示 (何もしない)
+#   sudo ./reserve.sh --cancel       # 予約を取り消す (縮小前のみ)
+#
+set -euo pipefail
+export LC_ALL=C
+
+ISO_LABEL="iso"
+ISO_MOUNT="/iso"
+MIN_ISO_BYTES=$((2 * 1024 ** 3))
+MARGIN_BYTES=$((2 * 1024 ** 3))   # FS最小サイズに対して残す余裕
+JOB_DIR="/etc/ubuntu-isopart"
+JOB_FILE="$JOB_DIR/job"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+die() { echo "エラー: $*" >&2; exit 1; }
+human() { numfmt --to=iec "$1" 2>/dev/null || echo "${1}B"; }
+
+usage() {
+    cat <<'EOF'
+使い方:
+    sudo ./reserve.sh [オプション] ISOパーティションサイズ
+    sudo ./reserve.sh --cancel
+
+オプション:
+    --dry-run          計画だけ表示して終了
+    --drop-swapfile    /etc/fstab の swap ファイルを削除してから予約
+                       (無い場合は FS がその分小さくできないことがある)
+    --cancel           予約 (job) を削除。縮小が始まる前にのみ有効
+    --yes              最終確認プロンプトを省略 (スクリプト実行用)
+    -h, --help         この表示
+
+例: sudo ./reserve.sh 20G
+サイズ表記: 10G / 10GiB / 512M / 10.5G など
+EOF
+}
+
+# サイズ文字列をバイト数に変換する (小数可)
+parse_size() {
+    local s="${1^^}" num unit mult
+    s="${s//IB/}"; s="${s%B}"
+    if [[ ! "$s" =~ ^([0-9]+(\.[0-9]+)?)([KMGT])?$ ]]; then
+        return 1
+    fi
+    num="${s%[KMGT]}"; unit="${s##*[0-9]}"
+    case "$unit" in
+        K) mult=1024 ;;
+        M) mult=$((1024 ** 2)) ;;
+        G) mult=$((1024 ** 3)) ;;
+        T) mult=$((1024 ** 4)) ;;
+        "") mult=1 ;;
+        *) return 1 ;;
+    esac
+    awk -v n="$num" -v m="$mult" 'BEGIN { printf "%d", n * m }'
+}
+
+main() {
+    local size_arg="" dry_run=0 drop_swap=0 cancel=0 yes_flag=0
+    while (($#)); do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            --dry-run) dry_run=1 ;;
+            --drop-swapfile) drop_swap=1 ;;
+            --cancel) cancel=1 ;;
+            --yes) yes_flag=1 ;;
+            -*) die "不明なオプション: $1" ;;
+            *) [[ -z "$size_arg" ]] || die "引数が多すぎます: $*"; size_arg="$1" ;;
+        esac
+        shift
+    done
+
+    ((EUID == 0)) || die "root で実行してください (sudo ./reserve.sh ...)"
+
+    if ((cancel)); then
+        [[ -f "$JOB_FILE" ]] || die "予約はありません: $JOB_FILE"
+        cp -a "$JOB_FILE" "$JOB_FILE.cancelled.$(date +%Y%m%d-%H%M%S)"
+        rm -f "$JOB_FILE"
+        echo "予約を取り消しました (縮小はまだ実行されていません)。"
+        echo "initramfs フックは残りますが、job が無いので次回起動では何もしません。"
+        exit 0
+    fi
+
+    [[ -n "$size_arg" ]] || { usage >&2; die "ISO パーティションのサイズを指定してください"; }
+    local ISO_BYTES
+    ISO_BYTES=$(parse_size "$size_arg") || die "サイズの形式が不正です: $size_arg"
+    ((ISO_BYTES >= MIN_ISO_BYTES)) || die "ISO パーティションは $(human $MIN_ISO_BYTES) 以上にしてください"
+
+    for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt update-initramfs; do
+        command -v "$c" >/dev/null || die "コマンドが見つかりません: $c (initramfs-tools 環境で実行してください)"
+    done
+    [[ -d /etc/initramfs-tools/scripts ]] || die "/etc/initramfs-tools がありません (initramfs-tools 専用の仕組みです)"
+
+    # ---------- 現在のルートを確認 ----------
+    local ROOT_SRC ROOT_FSTYPE ROOT_UUID
+    ROOT_SRC=$(readlink -f "$(findmnt -n -o SOURCE /)")
+    ROOT_FSTYPE=$(findmnt -n -o FSTYPE /)
+    [[ "$ROOT_FSTYPE" == "ext4" ]] || die "ルート FS が ext4 ではありません ($ROOT_FSTYPE)。この予約方式は ext4 専用です"
+    ROOT_UUID=$(blkid -s UUID -o value "$ROOT_SRC" 2>/dev/null || lsblk -ndo UUID "$ROOT_SRC")
+    [[ -n "$ROOT_UUID" ]] || die "ルートの UUID を取得できませんでした"
+
+    if grep -qsE '(^|\s)resume=' /proc/cmdline; then
+        die "カーネルコマンドラインに resume= があります。休止状態のイメージがある間は縮小できません"
+    fi
+    [[ ! -f "$JOB_FILE" ]] || die "すでに予約があります ($JOB_FILE)。再起動するか --cancel してください"
+    if grep -qE "^[^#]*[[:space:]]${ISO_MOUNT}[[:space:]]" /etc/fstab 2>/dev/null; then
+        die "/etc/fstab に ${ISO_MOUNT} のエントリが既にあります"
+    fi
+
+    # ---------- ディスク/パーティション形状 ----------
+    local DISK_NAME PART_NAME ROOT_PART DISK ROOT_START ROOT_SECTORS DISK_SECTORS SECTOR_SIZE PTTYPE BLOCK_SIZE
+    DISK_NAME=$(lsblk -ndo PKNAME "$ROOT_SRC" | head -1)
+    [[ -n "$DISK_NAME" ]] || die "ルートの親ディスクを特定できませんでした"
+    DISK="/dev/$DISK_NAME"
+    PART_NAME=$(basename "$ROOT_SRC")
+    ROOT_PART="${PART_NAME#$DISK_NAME}"; ROOT_PART="${ROOT_PART#p}"
+    [[ "$ROOT_PART" =~ ^[0-9]+$ ]] || die "パーティション番号を特定できませんでした: $PART_NAME"
+    ROOT_START=$(cat "/sys/block/$DISK_NAME/$PART_NAME/start")
+    ROOT_SECTORS=$(cat "/sys/block/$DISK_NAME/$PART_NAME/size")
+    DISK_SECTORS=$(cat "/sys/block/$DISK_NAME/size")
+    SECTOR_SIZE=$(cat "/sys/block/$DISK_NAME/queue/logical_block_size" 2>/dev/null || echo 512)
+    PTTYPE=$(lsblk -ndo PTTYPE "$DISK" | head -1)
+    [[ "$PTTYPE" == "gpt" ]] || die "GPT 以外のディスクは対象外です (PTTYPE=$PTTYPE)"
+    BLOCK_SIZE=$(stat -f -c %S /)
+
+    # ルートがディスク最後のパーティションであること (開始順ではなく終端順)
+    local ROOT_END=$((ROOT_START + ROOT_SECTORS - 1)) pdir pname psize pend
+    for pdir in /sys/block/$DISK_NAME/*/; do
+        [[ -f "$pdir/size" && -f "$pdir/start" ]] || continue
+        pname=$(basename "$pdir")
+        [[ "$pname" == "${DISK_NAME}p"* || "$pname" == "${DISK_NAME}"[0-9]* ]] || continue
+        pend=$(( $(cat "$pdir/start") + $(cat "$pdir/size") - 1 ))
+        ((pend <= ROOT_END)) || die "ルート ($PART_NAME) の後ろにパーティション $pname があります。後半に ISO を作れません"
+    done
+    if lsblk -rno NAME,LABEL "$DISK" | awk -v l="$ISO_LABEL" '$2 == l' | grep -q .; then
+        die "ラベル「$ISO_LABEL」のパーティションが既に存在します"
+    fi
+
+    # swap ファイル検出 (この VM は /swap/swap 2GiB)
+    local SWAP_SRC=""
+    SWAP_SRC=$(awk '$3 == "swap" && $1 ~ /^\// && $1 !~ /^\/dev\// {print $1; exit}' /etc/fstab 2>/dev/null || true)
+
+    # ---------- 容量計算 ----------
+    local ALIGN=$((1024 * 1024 / SECTOR_SIZE))
+    local ISO_SECTORS=$(( (ISO_BYTES / SECTOR_SIZE + ALIGN - 1) / ALIGN * ALIGN ))
+    local ROOT_NEW_SECTORS=$(( (ROOT_SECTORS - ISO_SECTORS - ALIGN) / ALIGN * ALIGN ))
+    local ISO_START=$((ROOT_START + ROOT_NEW_SECTORS + ALIGN))
+    local ISO_END=$((ISO_START + ISO_SECTORS - 1))
+    local ROOT_NEW_BYTES=$((ROOT_NEW_SECTORS * SECTOR_SIZE))
+    local ROOT_NEW_BLOCKS=$((ROOT_NEW_BYTES / BLOCK_SIZE))
+    ((ROOT_NEW_SECTORS > 0)) || die "ISO サイズが大きすぎます"
+    ((ISO_END <= DISK_SECTORS - 34)) || die "ディスク後端 (GPT バックアップ領域) に収まりません"
+
+    # swap ファイルを落とす場合のみ、見積もる前に削除する (明示オプション時だけ)
+    if ((drop_swap)) && [[ -n "$SWAP_SRC" && -f "$SWAP_SRC" ]]; then
+        if ((dry_run)); then
+            echo "※ --dry-run: swap ファイル $SWAP_SRC を削除する予定です (実際には削除しません)"
+        else
+            local ans
+            if ((yes_flag)); then
+                ans=yes
+            else
+                read -r -p "swap ファイル $SWAP_SRC を削除して fstab から外します。よろしいですか? [yes/N]: " ans
+            fi
+            case "${ans,,}" in
+                yes|y) ;;
+                *) die "キャンセルしました" ;;
+            esac
+            cp -a /etc/fstab "/etc/fstab.bak.$(date +%Y%m%d-%H%M%S)"
+            swapoff "$SWAP_SRC" 2>/dev/null || true
+            rm -f "$SWAP_SRC"
+            awk -v s="$SWAP_SRC" '$1 != s' /etc/fstab > /etc/fstab.tmp && cat /etc/fstab.tmp > /etc/fstab && rm -f /etc/fstab.tmp
+            sync
+            SWAP_SRC=""
+            echo "swap ファイルを削除しました"
+        fi
+    fi
+
+    # 最小 FS サイズの見積り (マウント中は失敗することがある。その場合は起動時にも再確認する)
+    local MIN_BLOCKS="" MARGIN_BLOCKS=$(( (MARGIN_BYTES + BLOCK_SIZE - 1) / BLOCK_SIZE ))
+    MIN_BLOCKS=$(resize2fs -P "$ROOT_SRC" 2>/dev/null | awk '/^Estimated minimum/{print $NF}' || true)
+    if [[ "$MIN_BLOCKS" =~ ^[0-9]+$ ]]; then
+        ((ROOT_NEW_BLOCKS >= MIN_BLOCKS + MARGIN_BLOCKS)) || \
+            die "FS を $(human $ROOT_NEW_BYTES) まで縮められません (最小 $(human $((MIN_BLOCKS * BLOCK_SIZE))) + 余裕 $(human $MARGIN_BYTES) が必要)。swap ファイルの削除 (--drop-swapfile) も検討してください"
+    else
+        echo "警告: resize2fs -P をマウント中に実行できませんでした。次回起動時に再確認します"
+        local USED_BYTES
+        USED_BYTES=$(df -B1 --output=used / | tail -1)
+        ((ROOT_NEW_BYTES >= USED_BYTES + MARGIN_BYTES)) || \
+            die "使用量 ($(human "$USED_BYTES")) に対して余裕が足りません"
+    fi
+
+    echo
+    echo "===== 予約内容 (次回起動時に initramfs で実行) ====="
+    echo "ディスク          : $DISK ($(human $((DISK_SECTORS * SECTOR_SIZE))))"
+    echo "縮小するルート     : $ROOT_SRC (ext4, UUID=$ROOT_UUID)"
+    echo "  現在              : $(human $((ROOT_SECTORS * SECTOR_SIZE)))"
+    echo "  縮小後            : $(human $ROOT_NEW_BYTES) (${ROOT_NEW_BLOCKS} blocks)"
+    echo "作成する ISO      : 後半 ${ISO_START}s-${ISO_END}s ($(human $((ISO_SECTORS * SECTOR_SIZE))), ext4 ラベル: $ISO_LABEL)"
+    echo "マウント先 (次回)  : $ISO_MOUNT (fstab に UUID で登録)"
+    [[ -n "$SWAP_SRC" ]] && echo "swap ファイル       : $SWAP_SRC はそのまま残します (縮小の妨げになる場合は起動時に中止)"
+    echo "=================================================="
+
+    if ((dry_run)); then
+        echo "--dry-run のため何も変更しません"
+        exit 0
+    fi
+
+    if ((yes_flag)); then
+        echo "(--yes のため確認を省略します)"
+    else
+        read -r -p "この内容で予約してよいですか? [yes/N]: " ans
+        case "${ans,,}" in
+            yes|y) ;;
+            *) die "キャンセルしました" ;;
+        esac
+    fi
+
+    # ---------- バックアップ ----------
+    mkdir -p "$JOB_DIR" /root/ubuntu-isopart
+    local STAMP=$(date +%Y%m%d-%H%M%S)
+    sfdisk -d "$DISK" > "/root/ubuntu-isopart/partition-table.$STAMP.txt"
+    cp -a "/root/ubuntu-isopart/partition-table.$STAMP.txt" "$JOB_DIR/partition-table.before.txt"
+    cp -a /etc/fstab "/root/ubuntu-isopart/fstab.$STAMP"
+    echo "パーティションテーブルをバックアップしました:"
+    echo "  /root/ubuntu-isopart/partition-table.$STAMP.txt"
+
+    # ---------- initramfs フックを設置して再構築 ----------
+    local hook_src="$SCRIPT_DIR/initramfs-hook" premount_src="$SCRIPT_DIR/initramfs-local-premount"
+    [[ -f "$hook_src" && -f "$premount_src" ]] || die "フックファイルが見つかりません: $SCRIPT_DIR"
+    local hook_dst=/etc/initramfs-tools/hooks/ubuntu-isopart
+    local premount_dst=/etc/initramfs-tools/scripts/local-premount/ubuntu-isopart
+    for pair in "$hook_src:$hook_dst" "$premount_src:$premount_dst"; do
+        local src="${pair%%:*}" dst="${pair##*:}"
+        if [[ -e "$dst" ]] && ! cmp -s "$src" "$dst"; then
+            # バックアップは scripts/hooks ディレクトリ内には置かない
+            # (initramfs-tools が全ファイルをスクリプトとして取り込むため)
+            cp -a "$dst" "/root/ubuntu-isopart/$(basename "$dst").bak.$STAMP"
+        fi
+        install -m 0755 "$src" "$dst"
+        # 旧方式で残った .bak.* があれば取り除く (initramfs への混入防止)
+        rm -f "${dst}".bak.*
+    done
+
+    echo ">>> initramfs を再構築中 (全カーネル分)..."
+    update-initramfs -u -k all
+
+    # 再構築後の initramfs に必要なものが入ったか検証する
+    command -v lsinitramfs >/dev/null || die "lsinitramfs が無いため検証できません"
+    local img ok=0 found=0
+    for img in /boot/initrd.img-*; do
+        [[ -f "$img" ]] || continue
+        found=1
+        local listing
+        listing=$(lsinitramfs "$img" 2>/dev/null || true)
+        if grep -q "scripts/local-premount/ubuntu-isopart" <<<"$listing" \
+           && grep -q "resize2fs" <<<"$listing" \
+           && grep -q "sfdisk" <<<"$listing" \
+           && grep -q "mke2fs" <<<"$listing"; then
+            ok=1
+        else
+            echo "警告: $img に必要なツールが揃っていません"
+        fi
+    done
+    ((found == 1)) || die "/boot/initrd.img-* が見つかりません (initramfs-tools 環境ではありません)"
+    ((ok == 1)) || die "initramfs の検証に失敗しました。job は書きません (まずフックを確認してください)"
+
+    # ---------- job を記録 (最後に書く: ここから先は次回起動で自動実行) ----------
+    # ISO パーティション番号は空き番号の最小 (ルート番号+1 が空きとは限らない)
+    local -A used_parts=()
+    local qdir qname qnum
+    for qdir in /sys/block/$DISK_NAME/*/; do
+        [[ -f "$qdir/size" && -f "$qdir/start" ]] || continue
+        qname=$(basename "$qdir")
+        qnum="${qname#$DISK_NAME}"; qnum="${qnum#p}"
+        [[ "$qnum" =~ ^[0-9]+$ ]] && used_parts[$qnum]=1
+    done
+    local ISO_PART=1
+    while [[ -n "${used_parts[$ISO_PART]:-}" ]]; do ISO_PART=$((ISO_PART + 1)); done
+    cat > "$JOB_FILE.tmp" <<EOF
+VERSION=1
+ATTEMPTS=0
+ROOT_UUID=$ROOT_UUID
+DISK=$DISK
+ROOT_PART=$ROOT_PART
+ROOT_PART_NODE=$ROOT_SRC
+ROOT_START=$ROOT_START
+ROOT_OLD_SECTORS=$ROOT_SECTORS
+ROOT_NEW_SECTORS=$ROOT_NEW_SECTORS
+ROOT_NEW_BLOCKS=$ROOT_NEW_BLOCKS
+ROOT_MARGIN_BLOCKS=$MARGIN_BLOCKS
+BLOCK_SIZE=$BLOCK_SIZE
+SECTOR_SIZE=$SECTOR_SIZE
+ISO_PART=$ISO_PART
+ISO_START=$ISO_START
+ISO_SECTORS=$ISO_SECTORS
+ISO_LABEL=$ISO_LABEL
+ISO_MOUNT=$ISO_MOUNT
+EOF
+    chmod 0644 "$JOB_FILE.tmp"
+    mv "$JOB_FILE.tmp" "$JOB_FILE"
+    sync
+
+    echo
+    echo "===== 予約完了 ====="
+    echo "次回の再起動で initramfs が以下を自動実行します:"
+    echo "  1. ext4 ルートを $(human $ROOT_NEW_BYTES) に縮小"
+    echo "  2. パーティションを縮小し、ディスク後半に ext4 (ラベル: $ISO_LABEL) を作成"
+    echo "  3. /etc/fstab へ登録し、job を削除"
+    echo "再起動してください。途中で電源を切らないでください。"
+    echo "中止したい場合は再起動前に: sudo ./reserve.sh --cancel"
+}
+
+main "$@"

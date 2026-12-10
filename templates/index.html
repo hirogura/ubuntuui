@@ -517,6 +517,21 @@
       </div>
       <div id="grub-status-msg" class="status-msg"></div>
 
+      <h2>/iso 状態</h2>
+      <div class="stat-card" style="margin-bottom:1rem;">
+        <div id="iso-status-container"><p class="muted"><span class="spinner"></span> 読み込み中...</p></div>
+        <p class="muted" style="margin-top:0.6rem;font-size:0.78rem;">
+          /iso が未マウントの場合は、同梱の ubuntu-resize でディスク後半に ISO 用パーティションを作成できます (前提: ext4 ルート + GPT + ルートが最後尾パーティション)。
+          まず「計画を確認」で内容を確認し、事前にディスクのバックアップを取ってから予約してください。予約後は再起動時に initramfs がルートの縮小と /iso 作成を自動実行します (途中で電源を切らないでください)。
+        </p>
+        <div id="iso-status-msg" class="status-msg"></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;">
+          <button class="btn btn-secondary" id="btn-iso-reserve-dry" onclick="sendIsoToolCommand('reserve-dry')">ISO作成の計画を確認</button>
+          <button class="btn btn-danger" id="btn-iso-reserve" onclick="sendIsoToolCommand('reserve')">ISOパーティションを作成予約</button>
+          <button class="btn btn-secondary" id="btn-iso-cancel" onclick="sendIsoToolCommand('cancel')">予約を取消</button>
+        </div>
+      </div>
+
       <h2>現在のGRUB設定</h2>
       <div id="grub-settings-container"><p class="muted"><span class="spinner"></span> 読み込み中...</p></div>
 
@@ -1019,6 +1034,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=46"></script>
+  <script src="/static/app.js?v=47"></script>
 </body>
 </html>

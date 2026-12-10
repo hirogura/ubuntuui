@@ -5476,6 +5476,155 @@ async def grub_info():
     }
 
 
+
+# --- /iso 状態 (GRUB編集タブ / ubuntu-resize 連携カード用) ---
+# 状態表示のみを行い、/iso パーティションの作成予約は同梱スクリプト
+# (iso-tools/ubuntu-resize) をターミナルから実行する (破壊的操作を API 直行にしないため)。
+def _iso_file_kind(name: str) -> str:
+    low = name.lower()
+    if low.startswith("clonezilla-live-"):
+        return "clonezilla"
+    if low.startswith("ubuntu"):
+        return "ubuntu"
+    return "iso"
+
+
+async def _root_is_last_partition() -> tuple[bool | None, str, str]:
+    """(ルートがディスク最後尾か, ルートのfstype, ディスクのPTTYPE)。判定不能時は None。"""
+    try:
+        src_res = await run_cmd("findmnt -n -o SOURCE /", timeout=5)
+        root_src = _plain_block_dev(src_res["stdout"].splitlines()[0] if src_res["stdout"].splitlines() else "")
+        fst_res = await run_cmd("findmnt -n -o FSTYPE /", timeout=5)
+        root_fstype = fst_res["stdout"].strip()
+        if not root_src.startswith("/dev/"):
+            return None, root_fstype, ""
+        pk_res = await run_cmd(f"lsblk -ndo PKNAME {shlex.quote(root_src)}", timeout=5)
+        disk_name = pk_res["stdout"].strip().splitlines()[0].strip() if pk_res["stdout"].strip() else ""
+        if not disk_name:
+            return None, root_fstype, ""
+        pt_res = await run_cmd(f"lsblk -ndo PTTYPE /dev/{shlex.quote(disk_name)}", timeout=5)
+        pttype = pt_res["stdout"].strip()
+        part_name = os.path.basename(root_src)
+        disk_dir = Path(f"/sys/block/{disk_name}")
+        root_start = int((disk_dir / part_name / "start").read_text().strip())
+        root_sectors = int((disk_dir / part_name / "size").read_text().strip())
+        root_end = root_start + root_sectors - 1
+        is_last = True
+        for pdir in disk_dir.iterdir():
+            if not (pdir / "size").is_file() or not (pdir / "start").is_file():
+                continue
+            pname = pdir.name
+            if not (pname.startswith(f"{disk_name}p") or re.fullmatch(re.escape(disk_name) + r"[0-9]+", pname)):
+                continue
+            pend = int((pdir / "start").read_text().strip()) + int((pdir / "size").read_text().strip()) - 1
+            if pend > root_end:
+                is_last = False
+                break
+        return is_last, root_fstype, pttype
+    except Exception:
+        return None, "", ""
+
+
+@app.get("/api/iso/status")
+async def iso_status():
+    """/iso パーティション状態・ISO ファイル・Clonezilla 登録状態・作成予約状態を返す。"""
+    mnt = await run_cmd("findmnt -n -o SOURCE,FSTYPE,SIZE,TARGET --target /iso", timeout=5)
+    iso_mounted = mnt["returncode"] == 0
+    iso_info = mnt["stdout"].strip()
+    parts = iso_info.split() if iso_info else []
+    iso_device = _plain_block_dev(parts[0]) if parts else ""
+    iso_fstype = parts[1] if len(parts) > 1 else ""
+    iso_size = parts[2] if len(parts) > 2 else ""
+
+    # 未マウント時は fstab から /iso の定義を探す
+    iso_in_fstab = False
+    fstab_spec = ""
+    try:
+        for line in Path("/etc/fstab").read_text(encoding="utf-8", errors="replace").splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[1] == "/iso" and not line.lstrip().startswith("#"):
+                iso_in_fstab = True
+                fstab_spec = fields[0]
+                break
+    except OSError:
+        pass
+    if not iso_device and fstab_spec.startswith("/dev/"):
+        iso_device = fstab_spec
+
+    iso_uuid = ""
+    if iso_device:
+        r = await run_cmd(f"blkid -s UUID -o value {shlex.quote(iso_device)} 2>/dev/null", timeout=5)
+        iso_uuid = r["stdout"].strip()
+
+    iso_df: dict = {}
+    if iso_mounted:
+        r = await run_cmd("df -P /iso", timeout=5)
+        lines = r["stdout"].strip().splitlines()
+        if len(lines) >= 2:
+            f = lines[1].split()
+            if len(f) >= 6:
+                def _kb(v):
+                    try:
+                        return _disk_fmt_bytes(int(v) * 1024)
+                    except (TypeError, ValueError):
+                        return v
+                iso_df = {"size": _kb(f[1]), "used": _kb(f[2]), "avail": _kb(f[3]), "use_percent": f[4]}
+
+    iso_files: list[dict] = []
+    if iso_mounted:
+        try:
+            entries = []
+            for entry in Path("/iso").iterdir():
+                if entry.is_file() and entry.name.lower().endswith(".iso"):
+                    st = entry.stat()
+                    entries.append({
+                        "name": entry.name,
+                        "path": str(entry),
+                        "size_bytes": st.st_size,
+                        "size": _disk_fmt_bytes(st.st_size),
+                        "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                        "kind": _iso_file_kind(entry.name),
+                    })
+            entries.sort(key=lambda e: e["mtime"], reverse=True)
+            iso_files = entries
+        except OSError:
+            iso_files = []
+    clonezilla_isos = [f for f in iso_files if f["kind"] == "clonezilla"]
+
+    # 自動バックアップ用 GRUB エントリの登録状態 (40_custom のマーカーで判定)
+    custom_text = await _read_text(GRUB_CUSTOM_FILE) or ""
+    if not custom_text and os.path.isfile(GRUB_CUSTOM_FILE):
+        r = await run_cmd(_sudo(f"cat {shlex.quote(GRUB_CUSTOM_FILE)}"), timeout=10)
+        custom_text = r["stdout"] if r["returncode"] == 0 else ""
+    backup_entry = BACKUP_ENTRY_BEGIN in custom_text
+
+    grub_settings = await _grub_settings()
+    root_is_last, root_fstype, disk_pttype = await _root_is_last_partition()
+
+    return {
+        "iso_mounted": iso_mounted,
+        "iso_info": iso_info,
+        "iso_device": iso_device,
+        "iso_fstype": iso_fstype,
+        "iso_size": iso_size,
+        "iso_uuid": iso_uuid,
+        "iso_in_fstab": iso_in_fstab,
+        "iso_df": iso_df,
+        "iso_files": iso_files,
+        "clonezilla_isos": clonezilla_isos,
+        "clonezilla_present": len(clonezilla_isos) > 0,
+        "backup_entry_registered": backup_entry,
+        "grub_default": grub_settings.get("default"),
+        "reserve_job_pending": os.path.isfile("/etc/ubuntu-isopart/job"),
+        "root_fstype": root_fstype,
+        "root_is_last_partition": root_is_last,
+        "disk_pttype": disk_pttype,
+        "bundled": {
+            "reserve": (BASE_DIR / "iso-tools" / "ubuntu-resize" / "reserve.sh").is_file(),
+        },
+    }
+
+
 @app.get("/api/grub/partitions")
 async def grub_partitions():
     """List partitions / LVM logical volumes usable as ISO storage."""
