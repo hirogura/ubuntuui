@@ -98,10 +98,30 @@ main() {
     ISO_BYTES=$(parse_size "$size_arg") || die "サイズの形式が不正です: $size_arg"
     ((ISO_BYTES >= MIN_ISO_BYTES)) || die "ISO パーティションは $(human $MIN_ISO_BYTES) 以上にしてください"
 
-    for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt update-initramfs; do
-        command -v "$c" >/dev/null || die "コマンドが見つかりません: $c (initramfs-tools 環境で実行してください)"
-    done
-    [[ -d /etc/initramfs-tools/scripts ]] || die "/etc/initramfs-tools がありません (initramfs-tools 専用の仕組みです)"
+    # ---------- initrd 生成方式の判定 (initramfs-tools / dracut) ----------
+    # Ubuntu 26.04 のように update-initramfs が dracut のラッパーになっている環境では、
+    # /etc/initramfs-tools/hooks 等は無視されるため dracut モジュール方式に切り替える。
+    local INITRD_GEN=""
+    if command -v update-initramfs >/dev/null 2>&1 && grep -qs "adapted for dracut" "$(command -v update-initramfs)"; then
+        INITRD_GEN=dracut
+    elif [[ -f /usr/share/initramfs-tools/hook-functions ]] && command -v update-initramfs >/dev/null 2>&1; then
+        INITRD_GEN=initramfs-tools
+    elif command -v dracut >/dev/null 2>&1; then
+        INITRD_GEN=dracut
+    fi
+    [[ -n "$INITRD_GEN" ]] || die "initramfs を再構築できません (update-initramfs / dracut が見つかりません)"
+    if [[ "$INITRD_GEN" == "dracut" ]]; then
+        for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt lsinitramfs; do
+            command -v "$c" >/dev/null || die "コマンドが見つかりません: $c"
+        done
+        command -v dracut >/dev/null || die "dracut コマンドが見つかりません"
+        [[ -d /usr/lib/dracut/modules.d ]] || die "/usr/lib/dracut/modules.d がありません"
+    else
+        for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt update-initramfs lsinitramfs; do
+            command -v "$c" >/dev/null || die "コマンドが見つかりません: $c (initramfs-tools 環境で実行してください)"
+        done
+        [[ -d /etc/initramfs-tools/scripts ]] || die "/etc/initramfs-tools がありません (initramfs-tools 専用の仕組みです)"
+    fi
 
     # ---------- 現在のルートを確認 ----------
     local ROOT_SRC ROOT_SRC_RAW ROOT_FSTYPE ROOT_UUID
@@ -328,24 +348,59 @@ main() {
     echo "  /root/ubuntu-isopart/partition-table.$STAMP.txt"
 
     # ---------- initramfs フックを設置して再構築 ----------
-    local hook_src="$SCRIPT_DIR/initramfs-hook" premount_src="$SCRIPT_DIR/initramfs-local-premount"
-    [[ -f "$hook_src" && -f "$premount_src" ]] || die "フックファイルが見つかりません: $SCRIPT_DIR"
-    local hook_dst=/etc/initramfs-tools/hooks/ubuntu-isopart
-    local premount_dst=/etc/initramfs-tools/scripts/local-premount/ubuntu-isopart
-    for pair in "$hook_src:$hook_dst" "$premount_src:$premount_dst"; do
-        local src="${pair%%:*}" dst="${pair##*:}"
-        if [[ -e "$dst" ]] && ! cmp -s "$src" "$dst"; then
-            # バックアップは scripts/hooks ディレクトリ内には置かない
-            # (initramfs-tools が全ファイルをスクリプトとして取り込むため)
-            cp -a "$dst" "/root/ubuntu-isopart/$(basename "$dst").bak.$STAMP"
+    if [[ "$INITRD_GEN" == "dracut" ]]; then
+        local mod_setup_src="$SCRIPT_DIR/dracut-module-setup.sh"
+        local mod_wrapper_src="$SCRIPT_DIR/dracut-premount-wrapper.sh"
+        local mod_premount_src="$SCRIPT_DIR/dracut-premount.sh"
+        [[ -f "$mod_setup_src" && -f "$mod_wrapper_src" && -f "$mod_premount_src" ]] || \
+            die "dracut モジュールファイルが見つかりません: $SCRIPT_DIR"
+        local mod_dst=/usr/lib/dracut/modules.d/99ubuntu-isopart
+        if [[ -e "$mod_dst/module-setup.sh" ]]; then
+            cp -a "$mod_dst" "/root/ubuntu-isopart/99ubuntu-isopart.bak.$STAMP"
         fi
-        install -m 0755 "$src" "$dst"
-        # 旧方式で残った .bak.* があれば取り除く (initramfs への混入防止)
-        rm -f "${dst}".bak.*
-    done
+        mkdir -p "$mod_dst"
+        install -m 0755 "$mod_setup_src" "$mod_dst/module-setup.sh"
+        install -m 0755 "$mod_wrapper_src" "$mod_dst/ubuntu-isopart-wrapper.sh"
+        install -m 0755 "$mod_premount_src" "$mod_dst/ubuntu-isopart-premount.sh"
+        # 明示的なモジュール一覧設定がある環境でも確実に含まれるよう drop-in を置く
+        local dracut_conf_dst=/etc/dracut.conf.d/99-ubuntu-isopart.conf
+        local dracut_conf_content='add_dracutmodules+=" ubuntu-isopart "'
+        if [[ -e "$dracut_conf_dst" ]] && ! grep -qs ubuntu-isopart "$dracut_conf_dst"; then
+            cp -a "$dracut_conf_dst" "/root/ubuntu-isopart/99-ubuntu-isopart.conf.bak.$STAMP"
+        fi
+        if [[ ! -e "$dracut_conf_dst" ]] || ! grep -qs ubuntu-isopart "$dracut_conf_dst"; then
+            echo "$dracut_conf_content" > "$dracut_conf_dst"
+        fi
+    else
+        local hook_src="$SCRIPT_DIR/initramfs-hook" premount_src="$SCRIPT_DIR/initramfs-local-premount"
+        [[ -f "$hook_src" && -f "$premount_src" ]] || die "フックファイルが見つかりません: $SCRIPT_DIR"
+        local hook_dst=/etc/initramfs-tools/hooks/ubuntu-isopart
+        local premount_dst=/etc/initramfs-tools/scripts/local-premount/ubuntu-isopart
+        for pair in "$hook_src:$hook_dst" "$premount_src:$premount_dst"; do
+            local src="${pair%%:*}" dst="${pair##*:}"
+            if [[ -e "$dst" ]] && ! cmp -s "$src" "$dst"; then
+                # バックアップは scripts/hooks ディレクトリ内には置かない
+                # (initramfs-tools が全ファイルをスクリプトとして取り込むため)
+                cp -a "$dst" "/root/ubuntu-isopart/$(basename "$dst").bak.$STAMP"
+            fi
+            install -m 0755 "$src" "$dst"
+            # 旧方式で残った .bak.* があれば取り除く (initramfs への混入防止)
+            rm -f "${dst}".bak.*
+        done
+    fi
 
     echo ">>> initramfs を再構築中 (全カーネル分)..."
-    update-initramfs -u -k all
+    if command -v update-initramfs >/dev/null 2>&1; then
+        update-initramfs -u -k all
+    else
+        local _kv_ok=1 _kvd _kver
+        for _kvd in /lib/modules/*/; do
+            [[ -d "$_kvd" ]] || continue
+            _kver=$(basename "$_kvd")
+            dracut -f "/boot/initrd.img-$_kver" "$_kver" || _kv_ok=0
+        done
+        ((_kv_ok == 1)) || die "dracut による initramfs 再構築に失敗しました"
+    fi
 
     # 再構築後の initramfs に必要なものが入ったか検証する
     command -v lsinitramfs >/dev/null || die "lsinitramfs が無いため検証できません"
@@ -356,7 +411,11 @@ main() {
         local listing
         listing=$(lsinitramfs "$img" 2>/dev/null || true)
         local need_ok=1
-        grep -q "scripts/local-premount/ubuntu-isopart" <<<"$listing" || need_ok=0
+        if [[ "$INITRD_GEN" == "dracut" ]]; then
+            grep -q "hooks/pre-mount/00-ubuntu-isopart-wrapper.sh" <<<"$listing" || need_ok=0
+        else
+            grep -q "scripts/local-premount/ubuntu-isopart" <<<"$listing" || need_ok=0
+        fi
         grep -q "resize2fs" <<<"$listing" || need_ok=0
         grep -q "sfdisk" <<<"$listing" || need_ok=0
         grep -q "mke2fs" <<<"$listing" || need_ok=0

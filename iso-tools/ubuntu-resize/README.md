@@ -14,8 +14,9 @@ initramfs が行うため、再起動の実行タイミングはユーザー自�
 | ファイル | 役割 |
 |---|---|
 | `reserve.sh` | 起動中に実行。容量計算、hook/premount の設置、initramfs 再構築、作業指示 `job` の記録 |
-| `initramfs-hook` | initramfs に `resize2fs` / `sfdisk` / 本物 `mke2fs` 等を同梱する |
-| `initramfs-local-premount` | 次回起動時に実際に縮小・作成・フォーマットを行う |
+| `initramfs-hook` | initramfs に `resize2fs` / `sfdisk` / 本物 `mke2fs` 等を同梱する (initramfs-tools用) |
+| `initramfs-local-premount` | 次回起動時に実際に縮小・作成・フォーマットを行う (initramfs-tools用) |
+| `dracut-module-setup.sh` / `dracut-premount-wrapper.sh` / `dracut-premount.sh` | dracut用モジュール一式 (pre-mountフックと本体。initramfs-tools版と同処理) |
 | `README.md` | この手順書 |
 
 この一式は ubuntu-UI リポジトリに同梱されています。インストール先では
@@ -26,7 +27,8 @@ initramfs が行うため、再起動の実行タイミングはユーザー自�
 
 次をすべて満たす環境でのみ実行できます (満たさない場合は `reserve.sh` が安全に停止します)。
 
-- Debian系 (Ubuntu 等) で **initramfs-tools** を使用している
+- Debian系 (Ubuntu 等) で **initramfs-tools** または **dracut** を使用している
+  (`reserve.sh` が生成方式を自動判定します。Ubuntu 26.04 の dracut 既定環境にも対応)
 - ルートファイルシステムが **ext4**
 - ディスクが **GPT** で、ルートパーティションが**ディスク最後尾のパーティション**
 - LUKS / Btrfs / XFS ルートではない
@@ -71,9 +73,11 @@ sudo ./reserve.sh 10G
 この時点ではまだパーティションは縮小されません。行われるのは以下です。
 
 - `sfdisk -d` の出力を `/root/ubuntu-isopart/partition-table.<日時>.txt` に保存
-- `/etc/initramfs-tools/hooks/ubuntu-isopart` と
-  `/etc/initramfs-tools/scripts/local-premount/ubuntu-isopart` を設置
-- `update-initramfs -u -k all` で全カーネル分の initramfs を再構築し、
+- フックを設置する (initramfs-tools 環境では
+  `/etc/initramfs-tools/hooks/ubuntu-isopart` と
+  `/etc/initramfs-tools/scripts/local-premount/ubuntu-isopart`、
+  dracut 環境では `/usr/lib/dracut/modules.d/99ubuntu-isopart/` にモジュールを設置)
+- `update-initramfs -u -k all` (dracut ラッパーを含む) で全カーネル分の initramfs を再構築し、
   `lsinitramfs` で同梱ツール (`resize2fs` / `sfdisk` / `ubuntu-mke2fs`) を検証
 - `/etc/ubuntu-isopart/job` に作業指示を記録
 
