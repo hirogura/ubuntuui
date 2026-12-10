@@ -57,3 +57,9 @@ fi
 copy_exec /sbin/e2fsck
 copy_exec /sbin/blkid
 copy_exec /sbin/partprobe
+# premount 側が使う汎用ツール (initrd に無い環境があるため存在すれば同梱する)
+for _u in basename dirname awk head tail cut sort tee sync mkfs.ext4 mknod; do
+	if command -v "$_u" >/dev/null 2>&1; then
+		copy_exec "$_u" 2>/dev/null || true
+	fi
+done

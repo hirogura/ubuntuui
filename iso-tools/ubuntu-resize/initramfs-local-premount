@@ -44,7 +44,8 @@ LOG=/run/ubuntu-isopart.log
 
 logmsg()
 {
-	echo "ubuntu-isopart: $*" | tee -a "${LOG}" >&2
+	echo "ubuntu-isopart: $*" >>"${LOG}" 2>/dev/null
+	echo "ubuntu-isopart: $*" >&2
 }
 
 mount_job()
@@ -121,7 +122,7 @@ is_num()
 # $1=パーティションのデバイスパス $2=start|size
 part_sectors_info()
 {
-	_psi_name=$(basename "$1")
+	_psi_name="${1##*/}"
 	_psi_val=$(cat "/sys/block/${DISK_NAME}/${_psi_name}/$2" 2>/dev/null)
 	if is_num "${_psi_val}"; then
 		printf '%s' "${_psi_val}"
@@ -129,14 +130,8 @@ part_sectors_info()
 	fi
 	_psi_sfdisk="${SFDISK:-}"
 	[ -n "${_psi_sfdisk}" ] || _psi_sfdisk=$(command -v sfdisk 2>/dev/null || echo /usr/sbin/sfdisk)
-	"${_psi_sfdisk}" -d "${DISK}" 2>/dev/null | awk -v d="$1" -v f="$2" '
-		$1 != d { next }
-		{
-			for (i = 1; i <= NF; i++) {
-				if ($i == f "=") { v = $(i + 1); sub(/,$/, "", v); print v; exit }
-				if (substr($i, 1, length(f) + 1) == f "=") { v = substr($i, length(f) + 2); sub(/,$/, "", v); print v; exit }
-			}
-		}'
+	_psi_line=$("${_psi_sfdisk}" -d "${DISK}" 2>/dev/null | grep "^$1[[:space:]]*:")
+	printf '%s' "${_psi_line}" | sed -n "s/.*[[:space:]]$2=[[:space:]]*\([0-9][0-9]*\).*/\1/p"
 }
 
 fsck_root()
@@ -241,13 +236,13 @@ if [ "${MODE:-plain}" = "lvm" ]; then
 	[ -b "${PV_NODE}" ] || fail_before_change "PV デバイス ${PV_NODE} がありません"
 fi
 
-DISK_NAME=$(basename "${DISK}")
+DISK_NAME="${DISK##*/}"
 if [ "${MODE:-plain}" = "lvm" ]; then
 	# 縮小対象パーティションは PV パーティション
-	PART_NAME=$(basename "${PV_NODE}")
+	PART_NAME="${PV_NODE##*/}"
 	PART_DEV="${PV_NODE}"
 else
-	PART_NAME=$(basename "${ROOT}")
+	PART_NAME="${ROOT##*/}"
 	PART_DEV="${ROOT}"
 fi
 udevadm settle --timeout=10 >/dev/null 2>&1 || true
@@ -264,12 +259,12 @@ command -v sfdisk >/dev/null 2>&1 || SFDISK=/sbin/sfdisk
 SFDISK=${SFDISK:-$(command -v sfdisk 2>/dev/null || echo /sbin/sfdisk)}
 
 # ---- 1. FS を縮小 (必要な場合のみ) ----
-CUR_BLOCKS=$(dumpe2fs -h "${ROOT}" 2>/dev/null | awk '/^Block count:/{print $NF}')
+CUR_BLOCKS=$(dumpe2fs -h "${ROOT}" 2>/dev/null | sed -n 's/^Block count:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
 is_num "${CUR_BLOCKS}" || fail_before_change "FS ブロック数を取得できません (dumpe2fs)"
 
 if [ "${CUR_BLOCKS}" -gt "${ROOT_NEW_BLOCKS}" ]; then
 	fsck_root || fail_before_change "e2fsck が失敗しました"
-	MIN_BLOCKS=$("${RESIZE2FS}" -P "${ROOT}" 2>/dev/null | awk '/^Estimated minimum/{print $NF}')
+	MIN_BLOCKS=$("${RESIZE2FS}" -P "${ROOT}" 2>/dev/null | sed -n 's/^Estimated minimum size of the filesystem:[[:space:]]*\([0-9][0-9]*\).*/\1/p')
 	if is_num "${MIN_BLOCKS}"; then
 		[ "${ROOT_NEW_BLOCKS}" -ge $((MIN_BLOCKS + ROOT_MARGIN_BLOCKS)) ] || \
 			fail_before_change "FS が小さすぎます (最小 ${MIN_BLOCKS} + 余裕 ${ROOT_MARGIN_BLOCKS} > ${ROOT_NEW_BLOCKS})"
@@ -313,7 +308,7 @@ if [ "${MODE:-plain}" = "lvm" ]; then
 	if [ "${CUR_PV_BYTES}" -gt "${PV_NEW_BYTES}" ]; then
 		PV_NEW_MIB=$((PV_NEW_BYTES / 1048576))
 		logmsg "PV を ${PV_NEW_MIB}MiB に縮小中..."
-		"${LVM_BIN}" pvresize --size "${PV_NEW_MIB}M" "${PV_NODE}" >>"${LOG}" 2>&1 || \
+		"${LVM_BIN}" pvresize -y --setphysicalvolumesize "${PV_NEW_MIB}M" "${PV_NODE}" >>"${LOG}" 2>&1 || \
 			fail_resume "pvresize が失敗しました。他の LV のエクステントが PV 末尾にある場合は、起動後にオンラインで pvmove してから再起動してください (job は残り次回起動で再開します)"
 		sync 2>/dev/null
 	fi
@@ -330,7 +325,7 @@ if [ "${CUR_SECTORS}" = "${ROOT_OLD_SECTORS}" ]; then
 elif [ "${CUR_SECTORS}" != "${ROOT_NEW_SECTORS}" ]; then
 	fail_before_change "パーティションサイズが想定外です current=${CUR_SECTORS}"
 fi
-partprobe "${DISK}" >/dev/null 2>&1 || true
+{ partprobe "${DISK}" >/dev/null 2>&1 || blockdev --rereadpt "${DISK}" >/dev/null 2>&1 || true; }
 
 # ---- 3. 後半パーティションを作成 (テーブルに無ければ) ----
 if ! "${SFDISK}" -d "${DISK}" 2>/dev/null | grep -Eq "start=[[:space:]]*${ISO_START},"; then
@@ -341,7 +336,7 @@ if ! "${SFDISK}" -d "${DISK}" 2>/dev/null | grep -Eq "start=[[:space:]]*${ISO_ST
 		fail_resume "sfdisk による ISO パーティション作成に失敗しました"
 	sync 2>/dev/null
 fi
-partprobe "${DISK}" >/dev/null 2>&1 || true
+{ partprobe "${DISK}" >/dev/null 2>&1 || blockdev --rereadpt "${DISK}" >/dev/null 2>&1 || true; }
 udevadm trigger >/dev/null 2>&1 || true
 udevadm settle --timeout=10 >/dev/null 2>&1 || true
 
@@ -359,7 +354,7 @@ case "${DISK}" in
 esac
 if [ ! -b "${ISO_NODE}" ] && [ -e "/sys/block/${DISK_NAME}/${_iso_part_name}/dev" ]; then
 	_dev=$(cat "/sys/block/${DISK_NAME}/${_iso_part_name}/dev" 2>/dev/null)
-	[ -n "${_dev}" ] && mknod "${ISO_NODE}" b "$(echo "${_dev}" | cut -d: -f1)" "$(echo "${_dev}" | cut -d: -f2)" 2>/dev/null
+	[ -n "${_dev}" ] && mknod "${ISO_NODE}" b "${_dev%%:*}" "${_dev##*:}" 2>/dev/null
 fi
 
 if [ ! -b "${ISO_NODE}" ]; then
