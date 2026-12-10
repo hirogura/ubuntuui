@@ -4683,6 +4683,14 @@ async def opencode_desktop_password():
     return {"success": True, "password": password}
 
 
+def _opencode_serve_configured(cfg) -> bool:
+    """serve status JSON に OpenCode 用ポート (3379) の設定があるか。"""
+    tcp = (cfg.get("TCP") or {}).get(str(OPENCODE_DESKTOP_SERVE_PORT))
+    web = any(f":{OPENCODE_DESKTOP_SERVE_PORT}" in name
+              for name in (cfg.get("Web") or {}))
+    return bool(tcp or web)
+
+
 @app.get("/api/opencode-desktop/url")
 async def opencode_desktop_url():
     """Tailscale Serve 経由の OpenCode Web UI URL を返す。"""
@@ -4691,13 +4699,29 @@ async def opencode_desktop_url():
     ts = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
     try:
         cfg = json.loads(ts["stdout"])
-        tcp = (cfg.get("TCP") or {}).get(str(OPENCODE_DESKTOP_SERVE_PORT))
-        web = any(f":{OPENCODE_DESKTOP_SERVE_PORT}" in name
-                  for name in (cfg.get("Web") or {}))
-        if not tcp and not web:
-            return {"success": False,
-                    "message": f"Tailscale Serve の {OPENCODE_DESKTOP_SERVE_PORT} 番が設定されていません。"
-                               "「OpenCode Desktopをインストール」を再実行してください。"}
+        if not _opencode_serve_configured(cfg):
+            # インストール時の Serve 設定が漏れた場合に自動で設定し直す。
+            # 長いインストール実行中にターミナルへ先読み入力した後続行が
+            # フラッシュされて Serve 設定が実行されないことがあるため、
+            # 「開く」時にも自己修復できるようにする。バックエンドは root で
+            # 実行されるため sudo は不要。自動設定後も未設定なら再実行を促す。
+            port = OPENCODE_DESKTOP_SERVE_PORT
+            fix = await run_cmd(
+                f"tailscale serve --bg --https={port} http://127.0.0.1:49374 2>/dev/null",
+                timeout=30,
+            )
+            configured = False
+            if fix["returncode"] == 0:
+                ts2 = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
+                try:
+                    configured = _opencode_serve_configured(json.loads(ts2["stdout"]))
+                except (json.JSONDecodeError, AttributeError, TypeError):
+                    configured = False
+            if not configured:
+                return {"success": False,
+                        "message": f"Tailscale Serve の {port} 番が設定されていません。"
+                                   "自動設定にも失敗しました。"
+                                   "「OpenCode Desktopをインストール」を再実行してください。"}
     except (json.JSONDecodeError, AttributeError, TypeError):
         pass  # 設定を読めない場合はホスト名から URL を返す (従来動作)
 

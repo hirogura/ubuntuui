@@ -4162,16 +4162,18 @@ async function installOpenCodeDesktop() {
     + 'case "$A" in aarch64|arm64) D=opencode-desktop-linux-arm64.deb;; *) D=opencode-desktop-linux-amd64.deb;; esac; '
     + 'curl -fsSL "https://github.com/anomalyco/opencode/releases/latest/download/$D" -o "/tmp/$D" '
     + '&& sudo apt-get install -y "/tmp/$D"\'';
-  // serve 設定はサービスの成否に縛られないよう別の行で実行する (途中で止まると未設定になるため)。
+  // serve 設定はサービスの成否に縛られないよう、同一行内で ; で後段に置く
+  // (途中で止まると未設定になるため)。別行にすると、長いインストールの実行中に
+  // ターミナルへ先読み入力した後続行がフラッシュされて実行されないことがある。
+  // ; と && は fish でも有効。
   const installCmd = [
     'curl -fsSL https://opencode.ai/v2/install | bash',
     desktopDebCmd,
     'mkdir -p "$HOME/.config/autostart"',
     autostartCmd,
     serviceCmd,
-  ].join(' && ') + '\n'
-    + 'sudo tailscale serve --bg --https=3379 http://127.0.0.1:49374\n'
-    + 'sudo tailscale serve status\n';
+  ].join(' && ') + '; sudo tailscale serve --bg --https=3379 http://127.0.0.1:49374'
+    + '; sudo tailscale serve status\n';
 
   await sendToTerminal(
     installCmd,
