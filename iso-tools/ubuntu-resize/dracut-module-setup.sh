@@ -11,7 +11,14 @@ check() {
 }
 
 depends() {
-	echo lvm
+	# lvm モジュールへは lvm バイナリがある場合のみ依存する。
+	# 無条件に依存すると、lvm2 未導入の通常パーティション環境では
+	# 70lvm の check() が失敗してモジュール全体が導入できず、
+	# dracut 再構築自体が失敗してしまう (LVM ルート時は reserve.sh 側で
+	# lvm2 の存在を必須チェックするため、ここで依存して問題ない)。
+	if command -v lvm >/dev/null 2>&1; then
+		echo lvm
+	fi
 	return 0
 }
 

@@ -78,7 +78,8 @@ sudo ./reserve.sh 10G
   `/etc/initramfs-tools/scripts/local-premount/ubuntu-isopart`、
   dracut 環境では `/usr/lib/dracut/modules.d/99ubuntu-isopart/` にモジュールを設置)
 - `update-initramfs -u -k all` (dracut ラッパーを含む) で全カーネル分の initramfs を再構築し、
-  `lsinitramfs` で同梱ツール (`resize2fs` / `sfdisk` / `ubuntu-mke2fs`) を検証
+  `lsinitrd` (dracut 環境) / `lsinitramfs` (initramfs-tools 環境) で
+  同梱ツール (`resize2fs` / `sfdisk` / `ubuntu-mke2fs`) を検証
 - `/etc/ubuntu-isopart/job` に作業指示を記録
 
 swapファイル (例: `/swapfile`) がある場合は原則そのまま。

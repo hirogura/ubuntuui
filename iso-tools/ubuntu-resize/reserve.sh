@@ -29,6 +29,20 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 die() { echo "エラー: $*" >&2; exit 1; }
 human() { numfmt --to=iec "$1" 2>/dev/null || echo "${1}B"; }
 
+# initramfs の中身一覧を表示するコマンドを選ぶ。
+# dracut 環境 (Ubuntu 26.x 等) には lsinitramfs が無く lsinitrd のみがあり、
+# initramfs-tools 環境にはその逆があるため、生成方式に合わせて優先順位を付ける。
+pick_initrd_list_cmd() {
+    if [[ "$1" == "dracut" ]]; then
+        if command -v lsinitrd >/dev/null 2>&1; then echo lsinitrd; return 0; fi
+        if command -v lsinitramfs >/dev/null 2>&1; then echo lsinitramfs; return 0; fi
+    else
+        if command -v lsinitramfs >/dev/null 2>&1; then echo lsinitramfs; return 0; fi
+        if command -v lsinitrd >/dev/null 2>&1; then echo lsinitrd; return 0; fi
+    fi
+    return 1
+}
+
 usage() {
     cat <<'EOF'
 使い方:
@@ -110,14 +124,18 @@ main() {
         INITRD_GEN=dracut
     fi
     [[ -n "$INITRD_GEN" ]] || die "initramfs を再構築できません (update-initramfs / dracut が見つかりません)"
+    # 中身検証コマンドは生成方式で異なる (dracut: lsinitrd / initramfs-tools: lsinitramfs)
+    local INITRD_LIST_CMD=""
+    INITRD_LIST_CMD=$(pick_initrd_list_cmd "$INITRD_GEN" || true)
+    [[ -n "$INITRD_LIST_CMD" ]] || die "initramfs の検証コマンド (lsinitrd / lsinitramfs) が見つかりません"
     if [[ "$INITRD_GEN" == "dracut" ]]; then
-        for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt lsinitramfs; do
+        for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt; do
             command -v "$c" >/dev/null || die "コマンドが見つかりません: $c"
         done
         command -v dracut >/dev/null || die "dracut コマンドが見つかりません"
         [[ -d /usr/lib/dracut/modules.d ]] || die "/usr/lib/dracut/modules.d がありません"
     else
-        for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt update-initramfs lsinitramfs; do
+        for c in lsblk sfdisk resize2fs dumpe2fs blkid findmnt update-initramfs; do
             command -v "$c" >/dev/null || die "コマンドが見つかりません: $c (initramfs-tools 環境で実行してください)"
         done
         [[ -d /etc/initramfs-tools/scripts ]] || die "/etc/initramfs-tools がありません (initramfs-tools 専用の仕組みです)"
@@ -403,13 +421,14 @@ main() {
     fi
 
     # 再構築後の initramfs に必要なものが入ったか検証する
-    command -v lsinitramfs >/dev/null || die "lsinitramfs が無いため検証できません"
+    # lsinitrd / lsinitramfs の出力はどちらも「権限 ... パス」形式の一覧なので共通の grep で判定できる
+    [[ -n "$INITRD_LIST_CMD" ]] || die "initramfs の検証コマンド (lsinitrd / lsinitramfs) が見つかりません"
     local img ok=0 found=0
     for img in /boot/initrd.img-*; do
         [[ -f "$img" ]] || continue
         found=1
         local listing
-        listing=$(lsinitramfs "$img" 2>/dev/null || true)
+        listing=$("$INITRD_LIST_CMD" "$img" 2>/dev/null || true)
         local need_ok=1
         if [[ "$INITRD_GEN" == "dracut" ]]; then
             grep -q "hooks/pre-mount/00-ubuntu-isopart-wrapper.sh" <<<"$listing" || need_ok=0
@@ -420,7 +439,8 @@ main() {
         grep -q "sfdisk" <<<"$listing" || need_ok=0
         grep -q "mke2fs" <<<"$listing" || need_ok=0
         if [[ "$MODE" == "lvm" ]]; then
-            grep -q "usr/sbin/lvm" <<<"$listing" || need_ok=0
+            # lvm バイナリの配置先は環境により usr/sbin/lvm / usr/bin/lvm の両方あり得る
+            grep -Eq '/lvm$' <<<"$listing" || need_ok=0
         fi
         if [[ $need_ok -eq 1 ]]; then
             ok=1
