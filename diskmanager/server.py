@@ -457,6 +457,18 @@ def is_system_mountpoint(mp):
     return False
 
 
+def _preferred_mountpoint(node):
+    """lsblk の MOUNTPOINTS (複数形) から表示用マウント先を選ぶ。ルート (/) を最優先。"""
+    points = node.get("mountpoints")
+    if isinstance(points, list):
+        points = [str(p).strip() for p in points if str(p).strip()]
+        if "/" in points:
+            return "/"
+        if points:
+            return points[0]
+    return str(node.get("mountpoint") or "").strip()
+
+
 def _part_mount_targets(part):
     """指定パーティションの全マウント先を返す（btrfs複数マウント対応）"""
     try:
@@ -1917,11 +1929,14 @@ def get_part_devices():
     """パーティション操作ページ用：ディスク＋パーティション（使用量）＋空き領域の一覧"""
     devices = []
     try:
-        r = subprocess.run(
-            ["lsblk", "-J", "-b", "-o",
-             "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,LABEL,UUID,PARTLABEL,PARTTYPE,PARTUUID,"
-             "FSUSED,FSAVAIL,FSUSE%,MODEL,SERIAL,TRAN,PARTTYPE"],
+        cols = ("NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MOUNTPOINTS,LABEL,UUID,PARTLABEL,PARTTYPE,"
+                "PARTUUID,FSUSED,FSAVAIL,FSUSE%,MODEL,SERIAL,TRAN")
+        r = subprocess.run(["lsblk", "-J", "-b", "-o", cols],
             capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            # 古い util-linux は MOUNTPOINTS 列に非対応のため、単数形で再試行する
+            r = subprocess.run(["lsblk", "-J", "-b", "-o", cols.replace("MOUNTPOINTS,", "")],
+                capture_output=True, text=True, timeout=5)
         if r.returncode != 0:
             return []
         data = json.loads(r.stdout or "{}")
@@ -1953,7 +1968,7 @@ def get_part_devices():
             if not PART_DEV_RE.match(cpath):
                 continue
             csize = int(child.get("size", 0) or 0)
-            cmount = child.get("mountpoint") or ""
+            cmount = _preferred_mountpoint(child)
             if cmount:
                 has_mount = True
             try:

@@ -1,6 +1,6 @@
 # VM Manager
 
-libvirt / QEMU 上の仮想マシンを Web ブラウザから管理するための Web UI です（現在のバージョン: **v.2.4.0**）。
+libvirt / QEMU 上の仮想マシンを Web ブラウザから管理するための Web UI です（現在のバージョン: **v.2.6.0**）。
 
 ## 概要
 
@@ -31,7 +31,8 @@ libvirt / QEMU 上の仮想マシンを Web ブラウザから管理するため
 - 設定可能な項目:
   - ドメイン種別 (kvm/qemu)、アーキテクチャ (x86_64 / aarch64)、マシンタイプ（Q35 / i440fx 等を capabilities から取得）
   - vCPU / メモリ、ブート順序、複数のディスク（file / block / volume / network）、ISO CD-ROM
-  - UEFI / **Secure Boot**、TPM (swtpm)、VNC / SPICE（TLS や各種オプション、**VNC キーマップ** en-us / ja）、ビデオ (virtio/qxl/cirrus)、サウンド (ich9)
+  - UEFI / **Secure Boot**、TPM (swtpm)、VNC / SPICE（TLS や各種オプション、**VNC キーマップ** en-us / ja）、ビデオ (virtio / **VirtIO Native Context** / qxl / cirrus)、モニタ解像度（virtio 系ビデオの起動時初期解像度をプリセット/任意指定）、サウンド (ich9)
+  - ビデオモデル「VirtIO Native Context」選択時は、QEMU の DRM native context（`virtio-vga-gl` + `blob` / `hostmem` + `drm_native_context=on`）が有効化されます。GL 表示バックエンドは `<graphics type='egl-headless'/>` を使用します（SPICE GL はホストの spice ビルド依存で起動できない場合があるため）。VNC / SPICE(2D) は併用できます。ホスト側 QEMU / virglrenderer の対応と、ゲスト Linux カーネル 6.14 以降 / 対応 Mesa が前提です
   - ネットワーク（network / bridge / direct + モデル + MAC）、USB デバイス / PCI ホストデバイスのパススルー、USB リダイレクタ
 - **Hyper-V 拡張**（relaxed / vapic / spinlocks / vpindex / synic / stimer / tlbflush / ipi 等）と **クロック調整** (`localtime`、RTC/PIT/HPET/TSC)、**CPU ピンニング** (cpuset) に対応
 - Hyper-V 有効時に **Windows 11 向け高速化**を自動適用（`ioapic driver='kvm'`、TSC native、virtio ディスクの `discard='unmap'`、vhost-net マルチキュー）
@@ -73,6 +74,7 @@ libvirt / QEMU 上の仮想マシンを Web ブラウザから管理するため
   - `/etc/modprobe.d/`、`/etc/modules-load.d/`、`mkinitcpio` / `limine` の drop-in を書き込み、initramfs を再ビルド（再起動が必要な場合あり）
   - libvirt の qemu フックでホストのコンソール/ディスプレイマネージャを停止・復元し、同一スロットのオーディオ機能もまとめてパススルー
   - `kvm hidden state=on` や `ioapic driver='kvm'` を定義に追加。作業内容は `~/workspace/vmmanager/vm-gpu.md` に記録
+- **SR-IOV（Intel iGPU）**: 詳細画面のPCIパススルー欄にあるSR-IOVカードから、SR-IOV対応ドライバ（i915-sriov-dkms）の導入、systemdサービス（`intel-i915-sriov.service`）によるVF数の永続化登録、作成したVFのVMへの割り当て・解除を行えます。ホストの画面は維持されたまま、PFから切り出したVFを複数VMにパススルーできます（対応は Iris Xe 世代以降のIntel内蔵GPU等）。ドライバ導入にはホスト再起動が必要で、ゲスト側にもSR-IOV対応ドライバが必要です
 
 ### serv / ubuntu-UI 連携
 

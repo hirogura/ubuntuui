@@ -12,11 +12,13 @@ import json
 import logging
 import mimetypes
 import os
+import platform
 import pty
 import pwd
 import re
 import select
 import shlex
+import shutil
 import signal
 import ssl
 import struct
@@ -43,7 +45,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="ubuntu-UI", version="4.3.0")
+app = FastAPI(title="ubuntu-UI", version="v.4.6.1")
 
 
 @app.middleware("http")
@@ -1724,6 +1726,18 @@ def _disk_fmt_bytes(n):
     return f"{n} B"
 
 
+def _disk_preferred_mountpoint(node: dict) -> str:
+    """lsblk の MOUNTPOINTS (複数形) から表示用マウント先を選ぶ。ルート (/) を最優先。"""
+    points = node.get("mountpoints")
+    if isinstance(points, list):
+        points = [str(p).strip() for p in points if str(p).strip()]
+        if "/" in points:
+            return "/"
+        if points:
+            return points[0]
+    return str(node.get("mountpoint") or "").strip()
+
+
 def _disk_is_system_mountpoint(mp: str) -> bool:
     if not mp or mp.startswith("["):
         return False
@@ -1830,15 +1844,21 @@ async def _disk_part_number(disk: str, part: str):
 @app.get("/api/disks/info")
 async def disks_info():
     """ディスク＋パーティション＋空き領域の一覧 (Disk Manager のパーティション操作と同構成・表示専用)。"""
-    lsblk_res = await run_cmd(
-        "lsblk -J -b -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,LABEL,UUID,PARTLABEL,PARTTYPE,PARTUUID,"
-        "FSUSED,FSAVAIL,FSUSE%,MODEL,SERIAL,TRAN,PARTTYPE 2>/dev/null",
-        timeout=10,
-    )
+    lsblk_cols = ("NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MOUNTPOINTS,LABEL,UUID,PARTLABEL,PARTTYPE,"
+                  "PARTUUID,FSUSED,FSAVAIL,FSUSE%,MODEL,SERIAL,TRAN")
+    lsblk_res = await run_cmd(f"lsblk -J -b -o {lsblk_cols} 2>/dev/null", timeout=10)
     try:
         blk_data = json.loads(lsblk_res["stdout"] or "{}")
     except (json.JSONDecodeError, KeyError):
-        return {"devices": []}
+        blk_data = {}
+    if lsblk_res["returncode"] != 0 and not blk_data.get("blockdevices"):
+        # 古い util-linux は MOUNTPOINTS 列に非対応のため、単数形で再試行する
+        lsblk_res = await run_cmd(
+            f"lsblk -J -b -o {lsblk_cols.replace('MOUNTPOINTS,', '')} 2>/dev/null", timeout=10)
+        try:
+            blk_data = json.loads(lsblk_res["stdout"] or "{}")
+        except (json.JSONDecodeError, KeyError):
+            return {"devices": []}
 
     sys_disk = await _disk_system_disk()
     sys_parts = await _disk_system_partitions()
@@ -1872,7 +1892,7 @@ async def disks_info():
                 csize = int(child.get("size", 0) or 0)
             except Exception:
                 csize = 0
-            cmount = child.get("mountpoint") or ""
+            cmount = _disk_preferred_mountpoint(child)
             if cmount:
                 has_mount = True
             try:
@@ -2097,9 +2117,47 @@ def _rewrite_selfex_body(content_type: str, raw: bytes) -> bytes:
 _VMMANAGER_URL_RE = re.compile(
     r'(["\'`])/(api/|static/|vm/|tools/|novnc/)[^"\'`]*'
 )
+# トップページ ("/") は _VMMANAGER_URL_RE では拾えず素通りするため、
+# href 等の属性と location.href / fetch の "/" だけを対象に書き換える。
+# 書き換えないと埋め込み iframe 内で ubuntu-UI の "/" へ遷移して入れ子になる。
+# split('/') や '/' + prefix (IP 表記) のような通常の文字列は対象外にする。
+_VMMANAGER_ROOT_ATTR_RE = re.compile(r'\b(href|src|action)(\s*=\s*)(["\'])/\3')
+_VMMANAGER_ROOT_JS_RE = re.compile(
+    r'((?:window\.)?location(?:\.href)?\s*=\s*'
+    r'|(?:window\.)?location\.(?:replace|assign)\s*\(\s*'
+    r'|fetch\s*\(\s*)(["\'])/\2'
+)
 _VMMANAGER_WS_URL_RE = re.compile(
     r'(wss?://[^"\'`/]+)/(websockify)'
 )
+
+
+def _rewrite_vmmanager_location(location: str) -> str:
+    """VM Manager からのリダイレクト先を ubuntu-UI の /vmmanager/ 配下にする。
+
+    絶対パス ("/", "/vm/...") とアップストリーム自身への絶対 URL だけを
+    対象にし、外部 URL はそのまま返す。
+    """
+    if not location:
+        return location
+    parsed = urllib.parse.urlparse(location)
+    upstream_netloc = urllib.parse.urlparse(VMMANAGER_UPSTREAM).netloc
+    if parsed.scheme or parsed.netloc:
+        if parsed.netloc != upstream_netloc:
+            return location
+    elif not parsed.path.startswith("/"):
+        return location
+    path = parsed.path or "/"
+    if path == VMMANAGER_PREFIX or path.startswith(VMMANAGER_PREFIX + "/"):
+        prefixed = path
+    else:
+        prefixed = f"{VMMANAGER_PREFIX}{path}"
+    suffix = ""
+    if parsed.query:
+        suffix += "?" + parsed.query
+    if parsed.fragment:
+        suffix += "#" + parsed.fragment
+    return prefixed + suffix
 
 
 def _rewrite_vmmanager_body(content_type: str, raw: bytes, host: str | None = None) -> bytes:
@@ -2137,6 +2195,15 @@ def _rewrite_vmmanager_body(content_type: str, raw: bytes, host: str | None = No
     if "application/json" not in content_type:
         text = _VMMANAGER_URL_RE.sub(
             lambda m: f"{m.group(1)}{VMMANAGER_PREFIX}/{m.group(2)}{m.group(0).split('/', 2)[2]}",
+            text,
+        )
+        # トップページ "/" へのリンク・遷移・fetch は対象を絞って書き換える
+        text = _VMMANAGER_ROOT_ATTR_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}{m.group(3)}{VMMANAGER_PREFIX}/{m.group(3)}",
+            text,
+        )
+        text = _VMMANAGER_ROOT_JS_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}{VMMANAGER_PREFIX}/{m.group(2)}",
             text,
         )
     return text.encode("utf-8") if text != original else raw
@@ -2523,6 +2590,11 @@ async def vmmanager_proxy(request: Request, asset_path: str):
     out_headers = {
         k: v for k, v in resp_headers.items() if k.lower() not in excluded
     }
+    # Flask の redirect (url_for) は "/" や "/vm/..." を返すため、
+    # そのままでは ubuntu-UI 直下への遷移 (入れ子) になる。配下に付け替えて渡す。
+    location = _response_header(resp_headers, "Location")
+    if location:
+        out_headers["Location"] = _rewrite_vmmanager_location(location)
     out_headers["Cache-Control"] = "no-store"
     return Response(
         content=raw, status_code=status, headers=out_headers,
@@ -3182,15 +3254,21 @@ async def clonezilla_download(req: Request):
     async with _iso_dl_lock:
         if _iso_dl_state["running"]:
             return {"success": False, "message": "ダウンロードが既に実行中です"}
+        # 失敗時に残した .part があれば --continue で途中から再開する
+        part = dest + ".part"
+        cmd = _sudo(
+            f"wget --no-verbose --continue --tries=3 --timeout=60 "
+            f"-O {shlex.quote(part)} {shlex.quote(url)}"
+        )
         proc = await asyncio.create_subprocess_shell(
-            _sudo(f"wget -q --tries=3 --timeout=60 -O {shlex.quote(dest)} {shlex.quote(url)}"),
+            cmd,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
         _iso_dl_proc = proc
-        _reset_iso_dl_state(running=True, filename=filename, path=dest, total=total)
-        asyncio.create_task(_iso_download_worker(proc, dest))
+        _reset_iso_dl_state(running=True, filename=filename, path=part, total=total)
+        asyncio.create_task(_iso_download_worker(proc, part, dest))
     return {"success": True, "filename": filename}
 
 
@@ -4334,6 +4412,338 @@ async def ventoyui_install():
         msg += f" 「起動」ボタンで開けます ({url})"
     detail = "\n".join(l for l in logs if l).strip()[-2000:]
     return {"success": True, "message": msg, "url": url, "output": detail}
+
+
+# ============================================================
+# 7.x Webアプリ: Ookla Speedtest CLI (回線速度測定)
+# ============================================================
+# 公式 tarball に同梱されたバイナリを /usr/local/bin に配置する。
+# Python 版 speedtest-cli と混同しないよう、--version の出力で公式版を確認する。
+SPEEDTEST_BIN = "/usr/local/bin/speedtest"
+SPEEDTEST_VERSION = "1.2.0"
+SPEEDTEST_DOWNLOAD_BASE = "https://install.speedtest.net/app/cli"
+_SPEEDTEST_ARCH_MAP = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+    "i386": "i386",
+    "i686": "i386",
+    "armv7l": "armhf",
+    "armv6l": "armel",
+}
+
+
+async def _speedtest_binary() -> str | None:
+    """公式 Ookla CLI が実行可能な場合にそのパスを返す。"""
+    for path in (SPEEDTEST_BIN, "/usr/bin/speedtest"):
+        if (await run_cmd(f"test -x {shlex.quote(path)}", timeout=5))["returncode"] != 0:
+            continue
+        version = await run_cmd(f"{shlex.quote(path)} --version 2>&1", timeout=10)
+        if "speedtest by ookla" in version["stdout"].lower():
+            return path
+    return None
+
+
+@app.get("/api/speedtest/status")
+async def speedtest_status():
+    """Ookla Speedtest CLI の導入状態を返す。"""
+    path = await _speedtest_binary()
+    version = None
+    if path:
+        version_out = await run_cmd(f"{shlex.quote(path)} --version 2>&1", timeout=10)
+        match = re.search(r"\d+\.\d+\.\d+(?:\.\d+)?", version_out["stdout"])
+        version = match.group(0) if match else None
+    return {"installed": bool(path), "version": version, "path": path}
+
+
+@app.post("/api/speedtest/install")
+async def speedtest_install():
+    """Ookla 公式の Linux バイナリをダウンロードして /usr/local/bin に導入する。"""
+    arch = _SPEEDTEST_ARCH_MAP.get(platform.machine().lower())
+    if not arch:
+        return {"success": False,
+                "message": f"未対応のアーキテクチャです: {platform.machine()}"}
+
+    archive = f"ookla-speedtest-{SPEEDTEST_VERSION}-linux-{arch}.tgz"
+    tmpdir = tempfile.mkdtemp(prefix="ubuntuui-speedtest-")
+    try:
+        url = shlex.quote(f"{SPEEDTEST_DOWNLOAD_BASE}/{archive}")
+        downloaded = os.path.join(tmpdir, archive)
+        dl = await run_cmd(
+            f"curl -fsSL --max-time 120 {url} -o {shlex.quote(downloaded)}",
+            timeout=150,
+        )
+        if dl["returncode"] != 0:
+            return {"success": False,
+                    "message": f"ダウンロードに失敗しました: {(dl['stderr'] or dl['stdout']).strip()[:300]}"}
+
+        extracted = await run_cmd(
+            f"tar -xzf {shlex.quote(downloaded)} -C {shlex.quote(tmpdir)}", timeout=60)
+        if extracted["returncode"] != 0:
+            return {"success": False,
+                    "message": f"展開に失敗しました: {(extracted['stderr'] or extracted['stdout']).strip()[:300]}"}
+
+        installed = await run_cmd(
+            _sudo(f"install -m 755 {shlex.quote(os.path.join(tmpdir, 'speedtest'))} "
+                  f"{SPEEDTEST_BIN}"),
+            timeout=60,
+        )
+        if installed["returncode"] != 0:
+            return {"success": False,
+                    "message": f"配置に失敗しました: {(installed['stderr'] or installed['stdout']).strip()[:300]}"}
+
+        version = await run_cmd(f"{SPEEDTEST_BIN} --version 2>&1", timeout=10)
+        match = re.search(r"\d+\.\d+\.\d+(?:\.\d+)?", version["stdout"])
+        if "speedtest by ookla" not in version["stdout"].lower() or not match:
+            return {"success": False, "message": "公式バイナリの確認に失敗しました"}
+        return {"success": True,
+                "message": f"Ookla Speedtest CLI {match.group(0)} をインストールしました。"}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@app.post("/api/speedtest/run")
+async def speedtest_run():
+    """日本のサーバーを選んで Ookla Speedtest を実行し、結果を返す。"""
+    binary = await _speedtest_binary()
+    if not binary:
+        raise HTTPException(status_code=400, detail="Speedtest CLI がインストールされていません")
+
+    listing = await run_cmd(
+        f"{shlex.quote(binary)} --accept-license --accept-gdpr --servers --format=json",
+        timeout=90,
+    )
+    if listing["returncode"] != 0:
+        detail = (listing["stderr"] or listing["stdout"]).strip()[-300:]
+        raise HTTPException(status_code=502, detail=f"サーバー一覧の取得に失敗しました: {detail}")
+    try:
+        servers = json.loads(listing["stdout"]).get("servers", [])
+    except (json.JSONDecodeError, AttributeError):
+        raise HTTPException(status_code=502, detail="サーバー一覧の解析に失敗しました")
+
+    japanese = [s for s in servers
+                if str(s.get("country", "")).lower() in ("japan", "jp")]
+    if not japanese:
+        raise HTTPException(status_code=502, detail="日本のサーバーが見つかりませんでした")
+    server = japanese[0]
+
+    result = await run_cmd(
+        f"{shlex.quote(binary)} --accept-license --accept-gdpr "
+        f"--server-id={int(server['id'])} --format=json",
+        timeout=240,
+    )
+    if result["returncode"] != 0:
+        detail = (result["stderr"] or result["stdout"]).strip()[-300:]
+        raise HTTPException(status_code=502, detail=f"計測に失敗しました: {detail}")
+    try:
+        data = json.loads(result["stdout"])
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=502, detail="計測結果の解析に失敗しました")
+
+    def to_mbps(value) -> float:
+        try:
+            return round(float(value) * 8 / 1_000_000, 2)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def ms(value) -> float:
+        try:
+            return round(float(value), 2)
+        except (TypeError, ValueError):
+            return 0.0
+
+    ping = data.get("ping") or {}
+    result_url = (data.get("result") or {}).get("url")
+    return {
+        "success": True,
+        "server": {
+            "id": server["id"],
+            "name": server.get("name", ""),
+            "location": server.get("location", ""),
+            "country": server.get("country", ""),
+        },
+        "download_mbps": to_mbps((data.get("download") or {}).get("bandwidth")),
+        "upload_mbps": to_mbps((data.get("upload") or {}).get("bandwidth")),
+        "ping_ms": ms(ping.get("latency")),
+        "jitter_ms": ms(ping.get("jitter")),
+        "packet_loss": data.get("packetLoss"),
+        "result_url": result_url,
+        "timestamp": data.get("timestamp"),
+    }
+
+
+# ============================================================
+# 7.x Webアプリ: OpenCode Desktop のペアリングリンク / パスワード
+# ============================================================
+# どちらもユーザーの設定 (~/.config/opencode) を参照するため、プライマリ
+# ユーザーとして実行する。秘密情報なのでログには出さず、UI にだけ返す。
+OPENCODE_DESKTOP_SERVE_PORT = 3379
+
+
+def _as_user_cmd(username: str, cmd: str) -> str:
+    """指定ユーザーとしてコマンドを実行する。"""
+    base = f"sudo -u {shlex.quote(username)} {cmd}"
+    if IS_ROOT:
+        return base
+    return f"sudo {base}"
+
+
+@app.get("/api/opencode-desktop/user")
+async def opencode_desktop_user():
+    """OpenCode サービスを起動すべきプライマリユーザーを返す。
+
+    root で起動すると 49374 を root が占有し、ユーザーの OpenCode Desktop が
+    接続できなくなる (「このサーバーにアクセスできません」) ため、
+    インストール側では必ずここで解決したユーザーを使う。
+    """
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return {"success": False, "message": f"ユーザー {username} が見つかりません。"}
+    if username == "root" or uid < 1000:
+        return {"success": False,
+                "message": "ログインユーザーを特定できませんでした。root で起動しないためインストールを中止します。"}
+    runtime = f"/run/user/{uid}"
+    return {"success": True, "username": username, "home": home, "uid": uid,
+            "runtime_dir": runtime if os.path.isdir(runtime) else ""}
+
+
+def _opencode_bin() -> str:
+    """service / pair に対応する opencode を解決して返す。
+
+    Ubuntu の公式インストーラが配置する ~/.opencode/bin/opencode を優先し、
+    無ければ /usr/bin/opencode、PATH の opencode の順に探す。
+    service サブコマンドが存在するものだけを採用する。
+    """
+    _username, home, _shell = get_primary_user()
+    candidates = [
+        os.path.join(home, ".opencode", "bin", "opencode"),
+        "/usr/bin/opencode",
+        "/usr/local/bin/opencode",
+    ]
+    found = shutil.which("opencode")
+    if found and found not in candidates:
+        candidates.append(found)
+    for candidate in candidates:
+        if not os.access(candidate, os.X_OK):
+            continue
+        try:
+            probe = subprocess.run(
+                [candidate, "service", "--help"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0:
+            return shlex.quote(candidate)
+    return "opencode"
+
+
+@app.post("/api/opencode-desktop/pair")
+async def opencode_desktop_pair():
+    """Web UI サインイン用のペアリングリンクを発行する (1回限り・5分で失効)。"""
+    username, home, _shell = get_primary_user()
+    base = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
+    if not base:
+        return {"success": False,
+                "message": "Tailscale のホスト名を取得できませんでした。Tailscale の接続を確認してください。"}
+    base = base.rstrip("/")
+    opencode = _opencode_bin()
+    r = await run_cmd(
+        _as_user_cmd(username, f"{opencode} pair --url {shlex.quote(base)}"),
+        timeout=30, extra_env={"HOME": home},
+    )
+    combined = ((r["stdout"] or "") + "\n" + (r["stderr"] or "")).strip()
+    urls = re.findall(r"https?://[^\s'\"<>]+", combined)
+    if r["returncode"] == 0 and urls:
+        # トークン付きリンクはベース URL より長いため、最長のものを採用する。
+        link = max(urls, key=len).rstrip(".,;)")
+        return {"success": True, "link": link}
+    return {"success": False, "message": combined[-500:] or "ペアリングリンクを取得できませんでした"}
+
+
+@app.get("/api/opencode-desktop/password")
+async def opencode_desktop_password():
+    """service.json に保存された自動生成パスワードを返す。"""
+    username, home, _shell = get_primary_user()
+    path = os.path.join(home, ".config", "opencode", "service.json")
+    r = await run_cmd(_as_user_cmd(username, f"cat {shlex.quote(path)}"),
+                      timeout=10, extra_env={"HOME": home})
+    if r["returncode"] != 0:
+        return {"success": False,
+                "message": "service.json が見つかりません。OpenCode Desktop をインストールしてサービスを起動してください。"}
+    try:
+        password = json.loads(r["stdout"])["password"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return {"success": False, "message": "service.json からパスワードを取得できませんでした。"}
+    if not isinstance(password, str) or not password:
+        return {"success": False, "message": "パスワードが設定されていません。"}
+    return {"success": True, "password": password}
+
+
+@app.get("/api/opencode-desktop/url")
+async def opencode_desktop_url():
+    """Tailscale Serve 経由の OpenCode Web UI URL を返す。"""
+    # Serve が未設定のときに URL だけ返すと、ブラウザで
+    # 「このサーバーにアクセスできません」になって原因が分からない。
+    ts = await run_cmd("tailscale serve status --json 2>/dev/null", timeout=5)
+    try:
+        cfg = json.loads(ts["stdout"])
+        tcp = (cfg.get("TCP") or {}).get(str(OPENCODE_DESKTOP_SERVE_PORT))
+        web = any(f":{OPENCODE_DESKTOP_SERVE_PORT}" in name
+                  for name in (cfg.get("Web") or {}))
+        if not tcp and not web:
+            return {"success": False,
+                    "message": f"Tailscale Serve の {OPENCODE_DESKTOP_SERVE_PORT} 番が設定されていません。"
+                               "「OpenCode Desktopをインストール」を再実行してください。"}
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        pass  # 設定を読めない場合はホスト名から URL を返す (従来動作)
+
+    url = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
+    if not url:
+        return {"success": False,
+                "message": "Tailscale のホスト名を取得できませんでした。Tailscale の接続を確認してください。"}
+    return {"success": True, "url": url}
+
+
+@app.post("/api/opencode-desktop/restart")
+async def opencode_desktop_restart():
+    """OpenCode のバックグラウンドサービスを再起動する。"""
+    username, home, _shell = get_primary_user()
+    opencode = _opencode_bin()
+    r = await run_cmd(_as_user_cmd(username, f"{opencode} service restart"),
+                      timeout=60, extra_env={"HOME": home})
+    output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
+    if r["returncode"] != 0:
+        return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。"}
+    return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
+
+
+@app.post("/api/opencode-desktop/headless-script")
+async def opencode_headless_script():
+    """ヘッドレスブラウザの設定スクリプトを /tmp/opencode へ配置する。
+
+    バックエンド(root)がリポジトリのファイルを読み、実行ユーザーの所有物として置く。
+    """
+    username, _home, _shell = get_primary_user()
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "headless_browser.py")
+    dest_dir = "/tmp/opencode"
+    dest = os.path.join(dest_dir, "headless_browser.py")
+    try:
+        with open(src, "r", encoding="utf-8") as f:
+            content = f.read()
+        os.makedirs(dest_dir, exist_ok=True)
+        with open(dest, "w", encoding="utf-8") as f:
+            f.write(content)
+        pw = pwd.getpwnam(username)
+        os.chown(dest, pw.pw_uid, pw.pw_gid)
+        os.chmod(dest, 0o644)
+    except (OSError, KeyError) as e:
+        return {"success": False, "message": f"設定スクリプトを配置できませんでした: {e}"}
+    return {"success": True, "path": dest}
+
 
 # --- 8.6 ノートPC 蓋閉じでもスリープしない設定 (systemd-logind) ---
 # デスクトップ環境なしでサーバー運用するノートPC向け。
@@ -5570,23 +5980,33 @@ def _probe_content_length(url: str) -> int | None:
         return None
 
 
-async def _iso_download_worker(proc: asyncio.subprocess.Process, dest: str) -> None:
+async def _iso_download_worker(proc: asyncio.subprocess.Process, part: str, dest: str) -> None:
     global _iso_dl_proc
     try:
         _, stderr = await proc.communicate()
         rc = proc.returncode
         async with _iso_dl_lock:
             if rc == 0:
-                _iso_dl_state["success"] = True
-                _iso_dl_state["log"] = ""
+                # ダウンロード完了後に .part を正式なファイル名へ変更する
+                mv = await run_cmd(_sudo(f"mv -f {shlex.quote(part)} {shlex.quote(dest)}"))
+                if mv["returncode"] == 0:
+                    _iso_dl_state["success"] = True
+                    _iso_dl_state["log"] = ""
+                else:
+                    _iso_dl_state["success"] = False
+                    _iso_dl_state["log"] = mv["stderr"].strip() or "保存先への移動に失敗しました"
             else:
                 _iso_dl_state["success"] = False
+                err_lines = [l.strip() for l in stderr.decode("utf-8", errors="replace").splitlines() if l.strip()]
                 if _iso_dl_state["cancelled"]:
                     _iso_dl_state["log"] = "キャンセルしました"
+                elif rc == 4 and not err_lines:
+                    _iso_dl_state["log"] = "ネットワークエラー (wget exit code 4)。接続を確認して再度ダウンロードしてください (途中から再開します)"
                 else:
-                    err_lines = [l for l in stderr.decode("utf-8", errors="replace").splitlines() if l.strip()]
                     _iso_dl_state["log"] = err_lines[-1] if err_lines else f"wget exit code {rc}"
-                await run_cmd(_sudo(f"rm -f {shlex.quote(dest)}"))
+                # 失敗しても .part を残し、再試行時に --continue で再開できるようにする
+                if _iso_dl_state["cancelled"] or not os.path.exists(part) or os.path.getsize(part) == 0:
+                    await run_cmd(_sudo(f"rm -f {shlex.quote(part)}"))
             _iso_dl_state["running"] = False
     except Exception as e:
         async with _iso_dl_lock:
@@ -5688,15 +6108,21 @@ async def grub_iso_download(req: Request):
     async with _iso_dl_lock:
         if _iso_dl_state["running"]:
             return {"success": False, "message": "ダウンロードが既に実行中です"}
+        # 失敗時に残した .part があれば --continue で途中から再開する
+        part = dest + ".part"
+        cmd = _sudo(
+            f"wget --no-verbose --continue --tries=3 --timeout=60 "
+            f"-O {shlex.quote(part)} {shlex.quote(url)}"
+        )
         proc = await asyncio.create_subprocess_shell(
-            _sudo(f"wget -q --tries=3 --timeout=60 -O {shlex.quote(dest)} {shlex.quote(url)}"),
+            cmd,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
         _iso_dl_proc = proc
-        _reset_iso_dl_state(running=True, filename=fname, path=dest, total=total)
-        asyncio.create_task(_iso_download_worker(proc, dest))
+        _reset_iso_dl_state(running=True, filename=fname, path=part, total=total)
+        asyncio.create_task(_iso_download_worker(proc, part, dest))
     return {"success": True, "filename": fname}
 
 

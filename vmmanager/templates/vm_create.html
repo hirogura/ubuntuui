@@ -4,7 +4,7 @@
 <div class="detail-header">
     <h1><i class="fas fa-plus-circle"></i> 新規作成</h1>
     <span class="spacer"></span>
-    <a href="/" class="btn btn-secondary btn-sm"><i class="fas fa-arrow-left"></i> 戻る</a>
+    <a href="{{ url_for('index') }}" class="btn btn-secondary btn-sm"><i class="fas fa-arrow-left"></i> 戻る</a>
 </div>
 <p style="color:var(--text-muted);font-size:11px;margin-bottom:12px">基本設定で作成。詳細は編集画面で変更可能。</p>
 
@@ -76,6 +76,32 @@
             <option value="{{ mb }}" {% if mb == 4096 %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
         </select>
+    </div>
+    <div class="form-group">
+        <label>ビデオモデル</label>
+        <select name="video_model">
+            <option value="">自動 (VirtIO GPU)</option>
+            <option value="virtio">VirtIO GPU</option>
+            <option value="virtio-native-context">VirtIO Native Context</option>
+            <option value="qxl">QXL</option>
+        </select>
+        <p style="color:var(--text-muted);font-size:11px;margin-top:4px">「VirtIO Native Context」は Linux ゲスト（カーネル 6.14 以降 / 対応 Mesa）向けの高速化オプションです（ホストの QEMU / virglrenderer 対応が必要）。</p>
+    </div>
+    <div class="form-group">
+        <label>モニタ解像度</label>
+        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
+            <select name="monitor_preset" onchange="onMonitorPreset(this)">
+                <option value="">自動</option>
+                {% for r in ['1024x768','1280x720','1280x800','1600x900','1920x1080','2560x1440','3840x2160'] %}
+                <option value="{{ r }}">{{ r }}</option>
+                {% endfor %}
+                <option value="custom">カスタム</option>
+            </select>
+            <input type="number" name="monitor_width" placeholder="幅" min="16" max="16384" style="width:72px">
+            <span>×</span>
+            <input type="number" name="monitor_height" placeholder="高さ" min="16" max="16384" style="width:72px">
+        </div>
+        <p style="color:var(--text-muted);font-size:11px;margin-top:4px">virtio 系ビデオの起動時初期解像度です。</p>
     </div>
     <div class="form-group">
         <label>MACアドレス（任意）</label>
@@ -165,6 +191,17 @@
 
 {% block scripts %}
 <script>
+function onMonitorPreset(sel) {
+    const f = sel.closest('form') || document;
+    const wInput = f.querySelector('[name="monitor_width"]');
+    const hInput = f.querySelector('[name="monitor_height"]');
+    if (!wInput || !hInput) return;
+    if (!sel.value) { wInput.value = ''; hInput.value = ''; return; }
+    if (sel.value === 'custom') { wInput.focus(); return; }
+    const parts = sel.value.split('x');
+    if (parts.length === 2) { wInput.value = parts[0]; hInput.value = parts[1]; }
+}
+
 function onPrimaryDiskChange() {
     const sel = document.getElementById('existing-disk-row');
     const sizeSelect = document.querySelector('[name="disk_size_gb"]');
@@ -205,6 +242,9 @@ function collectFormData() {
         cpu_pinning: f.elements['cpu_pinning'].checked,
         cpu_pinning_set: f.elements['cpu_pinning_set'].value.trim(),
         usb_tablet: f.elements['usb_tablet'].checked,
+        video_model: f.elements['video_model'].value,
+        monitor_width: f.elements['monitor_width'] ? f.elements['monitor_width'].value : '',
+        monitor_height: f.elements['monitor_height'] ? f.elements['monitor_height'].value : '',
         net_mac: f.elements['net_mac'].value.trim()
     };
 }

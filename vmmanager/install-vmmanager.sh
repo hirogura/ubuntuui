@@ -432,6 +432,9 @@ allow_virbr_firewall virbr0
 echo "[3/9] ストレージプールを設定中..."
 VM_DIR="$TARGET_HOME/workspace/vmmanager/vm"
 LEGACY_VM_DIR="/opt/vm"
+# 新パスでは親ディレクトリがまだ無いことがある。btrfs subvolume create は
+# 親が存在しないと失敗し、set -e でインストール全体が途中終了するため先に作成する。
+mkdir -p "$(dirname "$VM_DIR")"
 # Btrfs 上では VM イメージ用に $VM_DIR をサブボリューム化する (主に CachyOS 想定だが他 distro でも有効)。
 # 理由: (1) snapper 等の親スナップショットから除外して肥大化を防ぐ
 #       (2) COW/圧縮を無効化して qcow2/raw の断片化・速度低下を防ぐ
@@ -476,6 +479,42 @@ else
     chown root:libvirt-qemu "$VM_DIR" 2>/dev/null || true
 fi
 chmod 775 "$VM_DIR"
+
+# QEMU 実行ユーザーがストレージプールまでの親ディレクトリを通過できるようにする。
+# $HOME が 700 (drwx------) のときは qcow2 の所有者/mode が正しくても、
+# libvirt が "Cannot access storage file ... (as uid:...): Permission denied" を返す。
+QEMU_USER=$(sed -n 's/^[[:space:]]*user[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+    /etc/libvirt/qemu.conf 2>/dev/null | head -n1)
+if ! id "$QEMU_USER" >/dev/null 2>&1; then
+    QEMU_USER=""
+    # qemu.conf に明示設定が無いディストリでは既定ユーザーを試す。
+    for candidate in libvirt-qemu qemu; do
+        if id "$candidate" >/dev/null 2>&1; then
+            QEMU_USER="$candidate"
+            break
+        fi
+    done
+fi
+if [ -n "$QEMU_USER" ]; then
+    if command -v setfacl >/dev/null 2>&1; then
+        # VM_DIR 自体はグループ権限で読めるため、通過が必要な親のみを対象にする。
+        acl_ok=0
+        acl_dir=$(dirname "$VM_DIR")
+        while [ -n "$acl_dir" ] && [ "$acl_dir" != "/" ]; do
+            if setfacl -m "u:${QEMU_USER}:x" "$acl_dir" 2>/dev/null; then
+                acl_ok=1
+            fi
+            acl_dir=$(dirname "$acl_dir")
+        done
+        if [ "$acl_ok" -eq 1 ]; then
+            echo "  QEMU 実行ユーザー (${QEMU_USER}) に親ディレクトリの通過権限を付与しました"
+        else
+            echo "  警告: 親ディレクトリに ACL を付与できませんでした (ファイルシステム要確認)" >&2
+        fi
+    else
+        echo "  警告: setfacl が無いため QEMU 実行ユーザーの通過権限を付与できませんでした" >&2
+    fi
+fi
 
 # default プールを $VM_DIR に向ける（無ければ作成）
 DEFAULT_TARGET=""

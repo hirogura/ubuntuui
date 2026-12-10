@@ -225,12 +225,28 @@
         <div class="form-group" style="margin:0;min-width:120px">
             <select name="video_model" {% if is_active %}disabled{% endif %} style="padding:4px 8px;font-size:11px">
                 <option value="">自動</option>
-                {% for v in [('virtio','VirtIO'),('qxl','QXL'),('cirrus','cirrus')] %}
+                {% for v in [('virtio','VirtIO'),('virtio-native-context','VirtIO Native Context'),('qxl','QXL'),('cirrus','cirrus')] %}
                 <option value="{{ v[0] }}" {% if vm_config.video_model == v[0] %}selected{% endif %}>{{ v[1] }}</option>
                 {% endfor %}
             </select>
         </div>
+        <div class="form-group" style="margin:0;min-width:200px">
+            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
+                <select name="monitor_preset" onchange="onMonitorPreset(this)" {% if is_active %}disabled{% endif %} style="padding:4px 8px;font-size:11px">
+                    <option value="" {% if not vm_config.monitor_resolution %}selected{% endif %}>モニタ解像度: 自動</option>
+                    {% for r in ['1024x768','1280x720','1280x800','1600x900','1920x1080','2560x1440','3840x2160'] %}
+                    <option value="{{ r }}" {% if vm_config.monitor_resolution == r %}selected{% endif %}>{{ r }}</option>
+                    {% endfor %}
+                    <option value="custom" {% if vm_config.monitor_resolution and vm_config.monitor_resolution not in ['1024x768','1280x720','1280x800','1600x900','1920x1080','2560x1440','3840x2160'] %}selected{% endif %}>カスタム</option>
+                </select>
+                <input type="number" name="monitor_width" placeholder="幅" min="16" max="16384" value="{{ vm_config.monitor_resolution.split('x')[0] if 'x' in (vm_config.monitor_resolution or '') else '' }}" {% if is_active %}disabled{% endif %} style="width:64px;padding:4px 6px;font-size:11px">
+                <span style="font-size:11px">×</span>
+                <input type="number" name="monitor_height" placeholder="高さ" min="16" max="16384" value="{{ vm_config.monitor_resolution.split('x')[1] if 'x' in (vm_config.monitor_resolution or '') else '' }}" {% if is_active %}disabled{% endif %} style="width:64px;padding:4px 6px;font-size:11px">
+            </div>
+        </div>
     </div>
+    <p style="color:var(--text-muted);font-size:11px;margin-top:6px">モニタ解像度は virtio 系ビデオ（VirtIO / VirtIO Native Context）の起動時の初期解像度です。QXL/cirrus では無効です。</p>
+    <p style="color:var(--text-muted);font-size:11px;margin-top:6px">「VirtIO Native Context」は Linux ゲスト（カーネル 6.14 以降 / 対応 Mesa）向けの高速化オプションです。選択時は egl-headless 表示＋共有メモリ＋hostmem/blob が有効化され、VNC/SPICE は併用できます。ホストの QEMU / virglrenderer が DRM native context に対応していない場合は起動に失敗するのでご注意ください。</p>
     <div id="vnc-options" style="{% if not vm_config.vnc_enabled %}display:none{% endif %};margin-top:8px">
         <div class="form-row" style="gap:8px">
             <div class="form-group">
@@ -397,6 +413,14 @@
             <p style="color:var(--text-muted);font-size:11px">読み込み中...</p>
         </div>
     </div>
+
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+        <div style="font-size:12px;font-weight:600;margin-bottom:6px"><i class="fas fa-layer-group"></i> SR-IOV（Intel iGPU）</div>
+        <p style="color:var(--text-muted);font-size:11px;margin:0 0 8px">ホストのIntel iGPU（PF）から仮想GPU（VF）を作成し、このVMへパススルーします。ホストの画面は維持され、PF自体はパススルーしません。VFを作成するにはSR-IOV対応ドライバ（i915-sriov-dkms）が必要です。</p>
+        <div id="sriov-box">
+            <p style="color:var(--text-muted);font-size:11px">読み込み中...</p>
+        </div>
+    </div>
 </div>
 
 {% if not is_active %}
@@ -460,6 +484,17 @@ document.getElementById('vm-form').addEventListener('change', function(e) {
 document.getElementById('spice_enabled').addEventListener('change', function() {
     document.getElementById('spice-options').style.display = this.checked ? 'block' : 'none';
 });
+
+function onMonitorPreset(sel) {
+    const f = sel.closest('form') || document;
+    const wInput = f.querySelector('[name="monitor_width"]');
+    const hInput = f.querySelector('[name="monitor_height"]');
+    if (!wInput || !hInput) return;
+    if (!sel.value) { wInput.value = ''; hInput.value = ''; return; }
+    if (sel.value === 'custom') { wInput.focus(); return; }
+    const parts = sel.value.split('x');
+    if (parts.length === 2) { wInput.value = parts[0]; hInput.value = parts[1]; }
+}
 
 document.getElementById('vnc_enabled').addEventListener('change', function() {
     document.getElementById('vnc-options').style.display = this.checked ? 'block' : 'none';
@@ -793,6 +828,8 @@ async function collectFormData() {
         spice_tls_port: fd.get('spice_tls_port'),
         spice_listen: fd.get('spice_listen'),
         video_model: fd.get('video_model'),
+        monitor_width: fd.get('monitor_width') || '',
+        monitor_height: fd.get('monitor_height') || '',
         net_type: fd.get('net_type'),
         net_source: fd.get('net_source'),
         net_model: fd.get('net_model'),
@@ -852,7 +889,7 @@ function vmAction(action) {
             });
         })
         .then(r => r.json())
-        .then(d => { if (d.error) alert('エラー: ' + d.error); else window.location.href = '/'; })
+        .then(d => { if (d.error) alert('エラー: ' + d.error); else window.location.href = '{{ url_for("index") }}'; })
         .catch(err => alert('通信エラー: ' + err));
         return;
     }
@@ -1065,6 +1102,142 @@ function setSingleGpu(enable) {
     .catch(err => alert('通信エラー: ' + err));
 }
 document.addEventListener('DOMContentLoaded', loadSingleGpu);
+
+function renderSriov(d) {
+    const box = document.getElementById('sriov-box');
+    if (!box) return;
+    if (!d.supported) {
+        box.innerHTML = `<p style="color:var(--text-muted);font-size:11px">${d.message || 'SR-IOV対応PFが見つかりません'}</p>`;
+        return;
+    }
+    const pf = d.pf || {};
+    const drv = d.driver || {};
+    const sd = d.systemd || {};
+    let html = '';
+    html += `<div style="font-size:11px;margin-bottom:6px">PF: <span style="font-family:monospace">${pf.short || pf.pci_address || ''}</span> (ドライバ: ${pf.driver || 'なし'}) / 最大VF数: ${pf.total_vfs} / 現在のVF数: ${pf.num_vfs}</div>`;
+    // ドライバ状態
+    if (drv.ready) {
+        html += `<div style="font-size:11px;margin-bottom:6px">SR-IOVドライバ: <span style="color:var(--success,#2a7)">導入済み</span> <button type="button" class="btn btn-secondary btn-sm" onclick="installSriovDriver(this)">再導入</button></div>`;
+    } else if (drv.dkms_registered) {
+        html += `<div style="font-size:11px;margin-bottom:6px">SR-IOVドライバ: <span style="color:var(--warning,#c90)">登録のみ（ビルド未完了）</span> <button type="button" class="btn btn-primary btn-sm" onclick="installSriovDriver(this)"><i class="fas fa-download"></i> SR-IOVドライバを導入</button></div>`;
+    } else {
+        html += `<div style="font-size:11px;margin-bottom:6px">SR-IOVドライバ: <span style="color:var(--warning,#c90)">未導入</span> <button type="button" class="btn btn-primary btn-sm" onclick="installSriovDriver(this)"><i class="fas fa-download"></i> SR-IOVドライバを導入</button></div>`;
+    }
+    // systemd 登録状態とVF数
+    html += `<div style="font-size:11px;margin-bottom:6px">systemd登録: ${sd.installed ? `<span style="color:var(--success,#2a7)">登録済み</span> (起動時のVF数: ${sd.configured_numvfs != null ? sd.configured_numvfs : '-'}${sd.active ? ' / 有効' : ' / 停止中'})` : '<span style="color:var(--text-muted)">未登録</span>'}</div>`;
+    const defCount = sd.configured_numvfs != null ? sd.configured_numvfs : (pf.num_vfs || 1);
+    html += `<div style="font-size:11px;margin-bottom:6px">VF数: <input type="number" id="sriov-count" value="${defCount}" min="0" max="${pf.total_vfs}" style="width:56px;padding:2px 6px;font-size:11px"> `
+        + `<button type="button" class="btn btn-primary btn-sm" onclick="installSriovSystemd()"><i class="fas fa-save"></i> systemdに登録して有効化</button> `;
+    if (sd.installed) {
+        html += `<button type="button" class="btn btn-danger btn-sm" onclick="removeSriovSystemd()">登録解除・無効化</button>`;
+    }
+    html += `</div>`;
+    html += `<p style="color:var(--text-muted);font-size:11px;margin:0 0 8px">登録すると起動時にVFが自動作成されます。ドライバ導入後はホスト再起動が必要です。ゲスト側にもSR-IOV対応ドライバ (i915-sriov-dkms) の導入が必要です。</p>`;
+    // VF一覧
+    const vfs = d.vfs || [];
+    if (!vfs.length) {
+        html += `<p style="color:var(--text-muted);font-size:11px">VFはまだ作成されていません。VF数を指定して「systemdに登録して有効化」を押してください。</p>`;
+    } else {
+        html += `<div style="font-size:11px;margin-bottom:6px">VF一覧:</div>`;
+        vfs.forEach(vf => {
+            const addr = vf.pci_address;
+            html += `<div style="display:flex;gap:8px;align-items:center;font-size:11px;margin-bottom:4px;flex-wrap:wrap">`
+                + `<span style="font-family:monospace">${vf.short}</span><span>(${vf.vendor_id}:${vf.product_id})</span><span>ドライバ: ${vf.driver || 'なし'}</span>`;
+            if (vf.assigned_vm) {
+                html += `<span>割り当て中: ${vf.assigned_vm}</span>`;
+                if (vf.assigned_vm === VM_NAME) {
+                    html += `<button type="button" class="btn btn-danger btn-sm" onclick="detachSriovVf('${addr}')">割り当て解除</button>`;
+                }
+            } else {
+                html += `<button type="button" class="btn btn-primary btn-sm" onclick="attachSriovVf('${addr}')"><i class="fas fa-plus"></i> このVMに割り当て</button>`;
+            }
+            html += `</div>`;
+        });
+    }
+    html += `<div id="sriov-result" style="font-size:11px;margin-top:6px;color:var(--text-secondary)"></div>`;
+    box.innerHTML = html;
+}
+
+function loadSriov() {
+    const box = document.getElementById('sriov-box');
+    if (!box) return;
+    fetch('/api/sriov/status')
+        .then(r => r.json())
+        .then(d => { if (d.error) { box.innerHTML = `<p style="color:var(--danger,#c33);font-size:11px">${d.error}</p>`; } else renderSriov(d); })
+        .catch(err => { box.innerHTML = `<p style="color:var(--danger,#c33);font-size:11px">通信エラー: ${err}</p>`; });
+}
+
+function sriovAlert(d, okMsg) {
+    let m = d.message || okMsg || '';
+    if (d.details && d.details.length) m += '\n' + d.details.join('\n');
+    if (d.needs_reboot) m += '\nホスト再起動が必要です。作業記録 (vmmanager/vm-gpu.md) に記録済みです。';
+    alert(m || '完了しました');
+    if (d.status) renderSriov(d.status); else loadSriov();
+}
+
+function installSriovDriver(btn) {
+    if (!confirm('SR-IOV対応ドライバ (i915-sriov-dkms) を導入します。\nDKMSビルドとkernel cmdline変更、initramfs再構築を行い、ホスト再起動が必要になります。\nビルドには数分かかる場合があります。\n続行しますか？')) return;
+    if (btn) { btn.disabled = true; btn.textContent = '導入中... (数分かかります)'; }
+    fetch('/api/sriov/driver-install', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({})
+    })
+    .then(r => r.json())
+    .then(d => { if (d.error) { alert('エラー: ' + d.error + (d.details ? '\n' + d.details.join('\n') : '')); loadSriov(); } else sriovAlert(d, 'SR-IOVドライバを導入しました'); })
+    .catch(err => alert('通信エラー: ' + err));
+}
+
+function installSriovSystemd() {
+    const inp = document.getElementById('sriov-count');
+    const count = inp ? parseInt(inp.value, 10) : 1;
+    if (!confirm(`VF数 ${count} で systemd サービス (${'intel-i915-sriov.service'}) を登録し、VFを作成しますか？`)) return;
+    fetch('/api/sriov/systemd', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action: 'install', count: count})
+    })
+    .then(r => r.json())
+    .then(d => { if (d.error) { alert('エラー: ' + d.error + (d.details ? '\n' + d.details.join('\n') : '')); loadSriov(); } else sriovAlert(d, 'systemdに登録しました'); })
+    .catch(err => alert('通信エラー: ' + err));
+}
+
+function removeSriovSystemd() {
+    if (!confirm('SR-IOV の systemd 登録を解除し、VFをすべて無効化します。\n続行しますか？')) return;
+    fetch('/api/sriov/systemd', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action: 'remove'})
+    })
+    .then(r => r.json())
+    .then(d => { if (d.error) { alert('エラー: ' + d.error + (d.details ? '\n' + d.details.join('\n') : '')); loadSriov(); } else sriovAlert(d, '登録を解除しました'); })
+    .catch(err => alert('通信エラー: ' + err));
+}
+
+function attachSriovVf(addr) {
+    if (!confirm(`VF ${addr} をこのVMに割り当てますか？ (vfio-pciにバインドしてパススルーします)`)) return;
+    fetch(`/api/vm/${encodeURIComponent(VM_NAME)}/sriov-vf`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action: 'attach', address: addr})
+    })
+    .then(r => r.json())
+    .then(d => { if (d.error) { alert('エラー: ' + d.error); loadSriov(); } else { sriovAlert(d, '割り当てました'); location.reload(); } })
+    .catch(err => alert('通信エラー: ' + err));
+}
+
+function detachSriovVf(addr) {
+    if (!confirm(`VF ${addr} の割り当てをこのVMから解除しますか？`)) return;
+    fetch(`/api/vm/${encodeURIComponent(VM_NAME)}/sriov-vf`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action: 'detach', address: addr})
+    })
+    .then(r => r.json())
+    .then(d => { if (d.error) { alert('エラー: ' + d.error); loadSriov(); } else { sriovAlert(d, '割り当てを解除しました'); location.reload(); } })
+    .catch(err => alert('通信エラー: ' + err));
+}
+document.addEventListener('DOMContentLoaded', loadSriov);
 
 function ejectIso(targetDev) {
     if (!confirm(`CD-ROM '${targetDev}' のISOを取り出しますか？`)) return;

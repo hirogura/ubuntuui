@@ -153,10 +153,27 @@
             <select name="video_model">
                 <option value="">自動</option>
                 <option value="virtio" {% if vm_config.video_model == 'virtio' %}selected{% endif %}>VirtIO GPU</option>
+                <option value="virtio-native-context" {% if vm_config.video_model == 'virtio-native-context' %}selected{% endif %}>VirtIO Native Context</option>
                 <option value="qxl" {% if vm_config.video_model == 'qxl' %}selected{% endif %}>QXL</option>
                 <option value="cirrus" {% if vm_config.video_model == 'cirrus' %}selected{% endif %}>cirrus</option>
                 <option value="none" {% if vm_config.video_model == 'none' %}selected{% endif %}>デバイスなし</option>
             </select>
+        </div>
+        <div class="form-group">
+            <label>モニタ解像度</label>
+            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
+                <select name="monitor_preset" onchange="onMonitorPreset(this)">
+                    <option value="" {% if not vm_config.monitor_resolution %}selected{% endif %}>自動</option>
+                    {% for r in ['1024x768','1280x720','1280x800','1600x900','1920x1080','2560x1440','3840x2160'] %}
+                    <option value="{{ r }}" {% if vm_config.monitor_resolution == r %}selected{% endif %}>{{ r }}</option>
+                    {% endfor %}
+                    <option value="custom" {% if vm_config.monitor_resolution and vm_config.monitor_resolution not in ['1024x768','1280x720','1280x800','1600x900','1920x1080','2560x1440','3840x2160'] %}selected{% endif %}>カスタム</option>
+                </select>
+                <input type="number" name="monitor_width" placeholder="幅" min="16" max="16384" value="{{ vm_config.monitor_resolution.split('x')[0] if 'x' in (vm_config.monitor_resolution or '') else '' }}" style="width:72px">
+                <span>×</span>
+                <input type="number" name="monitor_height" placeholder="高さ" min="16" max="16384" value="{{ vm_config.monitor_resolution.split('x')[1] if 'x' in (vm_config.monitor_resolution or '') else '' }}" style="width:72px">
+            </div>
+            <p style="color:var(--text-muted);font-size:11px;margin-top:4px">virtio 系ビデオの起動時初期解像度です。</p>
         </div>
     </div>
 </div>
@@ -282,6 +299,17 @@ document.getElementById('spice_enabled').addEventListener('change', function() {
     document.getElementById('spice-options').style.display = this.checked ? 'block' : 'none';
 });
 
+function onMonitorPreset(sel) {
+    const f = sel.closest('form') || document;
+    const wInput = f.querySelector('[name="monitor_width"]');
+    const hInput = f.querySelector('[name="monitor_height"]');
+    if (!wInput || !hInput) return;
+    if (!sel.value) { wInput.value = ''; hInput.value = ''; return; }
+    if (sel.value === 'custom') { wInput.focus(); return; }
+    const parts = sel.value.split('x');
+    if (parts.length === 2) { wInput.value = parts[0]; hInput.value = parts[1]; }
+}
+
 function addNewDisk() {
     newDiskCount++;
     const html = `
@@ -404,6 +432,8 @@ function collectFormData() {
         spice_tls_port: fd.get('spice_tls_port'),
         spice_listen: fd.get('spice_listen'),
         video_model: fd.get('video_model'),
+        monitor_width: fd.get('monitor_width') || '',
+        monitor_height: fd.get('monitor_height') || '',
         tpm_enabled: fd.has('tpm_enabled'),
         secure_boot: fd.has('secure_boot'),
         sound_enabled: fd.has('sound_enabled'),

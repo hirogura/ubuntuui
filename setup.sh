@@ -251,6 +251,38 @@ tailscale serve --bg --https 3355 http://127.0.0.1:$APP_PORT 2>/dev/null || {
   warn "  tailscale serve --bg --https 3355 http://127.0.0.1:$APP_PORT"
 }
 
+# --- OpenCode バックグラウンドサービスの確認 ---
+# 49374 が空いていなければプライマリユーザーで起動する。既に待ち受けている場合は
+# ubuntu-UI 自身のサービスなので止めず、そのまま Tailscale Serve の対象にする。
+if [[ -n "$PRIMARY_USER" ]] && id "$PRIMARY_USER" &>/dev/null; then
+  OC_HOME=$(getent passwd "$PRIMARY_USER" | cut -d: -f6)
+  OC_BIN="$OC_HOME/.opencode/bin/opencode"
+  if [[ ! -x "$OC_BIN" ]]; then
+    OC_BIN=$(command -v opencode 2>/dev/null || echo "")
+  fi
+  if [[ -n "$OC_BIN" && -x "$OC_BIN" ]]; then
+    OC_UID=$(id -u "$PRIMARY_USER")
+    OC_RUNTIME="/run/user/$OC_UID"
+    OC_ENV=(env HOME="$OC_HOME")
+    # ユーザーセッションが無いと /run/user/<uid> が存在しないため、その場合は渡さない。
+    [[ -d "$OC_RUNTIME" ]] && OC_ENV+=("XDG_RUNTIME_DIR=$OC_RUNTIME")
+    if ss -ltn 'sport = :49374' 2>/dev/null | grep -q ':49374'; then
+      log "ポート 49374 は既に待ち受け中です。既存の OpenCode サービスを利用します"
+    elif sudo -u "$PRIMARY_USER" "${OC_ENV[@]}" "$OC_BIN" service start >/dev/null 2>&1; then
+      log "OpenCode サービスを $PRIMARY_USER で起動しました (49374)"
+    else
+      warn "OpenCode サービスを $PRIMARY_USER で起動できませんでした"
+    fi
+    if [[ -n "$TS_HOSTNAME" ]]; then
+      if tailscale serve --bg --https=3379 http://127.0.0.1:49374 >/dev/null 2>&1; then
+        log "Tailscale serve (HTTPS 3379 → 49374) を設定しました"
+      else
+        warn "Tailscale serve (3379) の設定に失敗しました"
+      fi
+    fi
+  fi
+fi
+
 # --- Done ---
 echo ""
 echo -e "${GREEN}============================================${NC}"

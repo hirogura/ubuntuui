@@ -440,6 +440,42 @@ h2 {
   background: var(--bg-hover);
 }
 
+/* ── Speedtest result ── */
+.speedtest-result {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.speedtest-result-item {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.6rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.speedtest-result-wide { grid-column: 1 / -1; }
+
+.speedtest-result-label {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.speedtest-result-value {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.speedtest-result-value a { color: var(--accent); text-decoration: none; }
+.speedtest-result-value a:hover { text-decoration: underline; }
+
 /* ── Buttons ── */
 .btn {
   padding: 0.4rem 0.75rem;
