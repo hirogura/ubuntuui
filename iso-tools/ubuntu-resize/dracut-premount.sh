@@ -137,6 +137,28 @@ is_num()
 	esac
 }
 
+# パーティションの開始セクタ/サイズを取得する (sysfs 優先、取れなければ sfdisk -d から)
+# $1=パーティションのデバイスパス $2=start|size
+part_sectors_info()
+{
+	_psi_name=$(basename "$1")
+	_psi_val=$(cat "/sys/block/${DISK_NAME}/${_psi_name}/$2" 2>/dev/null)
+	if is_num "${_psi_val}"; then
+		printf '%s' "${_psi_val}"
+		return 0
+	fi
+	_psi_sfdisk="${SFDISK:-}"
+	[ -n "${_psi_sfdisk}" ] || _psi_sfdisk=$(command -v sfdisk 2>/dev/null || echo /usr/sbin/sfdisk)
+	"${_psi_sfdisk}" -d "${DISK}" 2>/dev/null | awk -v d="$1" -v f="$2" '
+		$1 != d { next }
+		{
+			for (i = 1; i <= NF; i++) {
+				if ($i == f "=") { v = $(i + 1); sub(/,$/, "", v); print v; exit }
+				if (substr($i, 1, length(f) + 1) == f "=") { v = substr($i, length(f) + 2); sub(/,$/, "", v); print v; exit }
+			}
+		}'
+}
+
 fsck_root()
 {
 	# e2fsck: 0=正常 1=修正済み は可、それ以外は中止
@@ -236,12 +258,15 @@ DISK_NAME=$(basename "${DISK}")
 if [ "${MODE:-plain}" = "lvm" ]; then
 	# 縮小対象パーティションは PV パーティション
 	PART_NAME=$(basename "${PV_NODE}")
+	PART_DEV="${PV_NODE}"
 else
 	PART_NAME=$(basename "${ROOT}")
+	PART_DEV="${ROOT}"
 fi
-CUR_START=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/start" 2>/dev/null)
-CUR_SECTORS=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/size" 2>/dev/null)
-is_num "${CUR_START}" && is_num "${CUR_SECTORS}" || fail_before_change "現在サイズを取得できません"
+udevadm settle --timeout=10 >/dev/null 2>&1 || true
+CUR_START=$(part_sectors_info "${PART_DEV}" start)
+CUR_SECTORS=$(part_sectors_info "${PART_DEV}" size)
+is_num "${CUR_START}" && is_num "${CUR_SECTORS}" || fail_before_change "現在サイズを取得できません (disk=${DISK_NAME} part=${PART_NAME} dev=${PART_DEV} start='${CUR_START}' sectors='${CUR_SECTORS}' mode=${MODE:-plain})"
 [ "${CUR_START}" = "${ROOT_START}" ] || fail_before_change "ルート開始位置が想定と違います ${CUR_START} != ${ROOT_START}"
 
 logmsg "job を検出しました (attempt ${ATTEMPTS}): root ${ROOT_NEW_BLOCKS} blocks / iso start=${ISO_START} sectors=${ISO_SECTORS}"
@@ -295,7 +320,7 @@ if [ "${MODE:-plain}" = "lvm" ]; then
 	fi
 
 	PV_NEW_BYTES=$((ROOT_NEW_SECTORS * SECTOR_SIZE))
-	CUR_PV_SECTORS=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/size" 2>/dev/null)
+	CUR_PV_SECTORS=$(part_sectors_info "${PV_NODE}" size)
 	is_num "${CUR_PV_SECTORS}" || fail_resume "PV サイズを取得できませんでした"
 	CUR_PV_BYTES=$((CUR_PV_SECTORS * SECTOR_SIZE))
 	if [ "${CUR_PV_BYTES}" -gt "${PV_NEW_BYTES}" ]; then
@@ -308,7 +333,7 @@ if [ "${MODE:-plain}" = "lvm" ]; then
 fi
 
 # ---- 2. パーティションを縮小 (必要な場合のみ) ----
-CUR_SECTORS=$(cat "/sys/block/${DISK_NAME}/${PART_NAME}/size" 2>/dev/null)
+CUR_SECTORS=$(part_sectors_info "${PART_DEV}" size)
 if [ "${CUR_SECTORS}" = "${ROOT_OLD_SECTORS}" ]; then
 	CHANGED=1
 	logmsg "パーティション ${ROOT_PART} を ${ROOT_NEW_SECTORS} sectors に縮小中..."
@@ -378,7 +403,7 @@ else
 	# サイズが job 通りであることを確認してからフォーマットする。
 	# 生のパーティション領域には旧 ext4 の残骸があり blkid が誤検出することがあるため、
 	# TYPE の内容だけではフォーマットを拒否しない。
-	ISO_CUR_SECTORS=$(cat "/sys/block/${DISK_NAME}/${_iso_part_name}/size" 2>/dev/null)
+	ISO_CUR_SECTORS=$(part_sectors_info "${ISO_NODE}" size)
 	if [ -n "${ISO_CUR_SECTORS}" ] && [ "${ISO_CUR_SECTORS}" != "${ISO_SECTORS}" ]; then
 		fail_resume "ISO パーティションのサイズが想定外です current=${ISO_CUR_SECTORS} expected=${ISO_SECTORS}"
 	fi
