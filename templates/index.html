@@ -525,6 +525,9 @@
           まず「計画を確認」で内容を確認し、事前にディスクのバックアップを取ってから予約してください。予約後は再起動時に initramfs がルートの縮小と /iso 作成を自動実行します (途中で電源を切らないでください)。
         </p>
         <div id="iso-status-msg" class="status-msg"></div>
+        <div style="margin-top:0.5rem;">
+          <label style="font-size:0.85rem;"><input type="checkbox" id="iso-drop-swapfile"> swapファイル (/swap.img 等) を削除して予約する (大きく縮めたい場合のみ。fstab も修正され、ターミナルで確認プロンプトが出ます)</label>
+        </div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;">
           <button class="btn btn-secondary" id="btn-iso-reserve-dry" onclick="sendIsoToolCommand('reserve-dry')">ISO作成の計画を確認</button>
           <button class="btn btn-danger" id="btn-iso-reserve" onclick="sendIsoToolCommand('reserve')">ISOパーティションを作成予約</button>

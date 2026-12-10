@@ -1408,16 +1408,21 @@ function sendIsoToolCommand(kind) {
     }
     return clean.toUpperCase();
   };
+  const dropSwapEl = document.getElementById('iso-drop-swapfile');
+  const dropSwap = (kind === 'reserve' || kind === 'reserve-dry') && dropSwapEl && dropSwapEl.checked
+    ? ' --drop-swapfile' : '';
   let cmd = null;
   if (kind === 'reserve-dry') {
     const size = askSize();
     if (!size) return;
-    cmd = `sudo bash "${base}/ubuntu-resize/reserve.sh" --dry-run ${size}`;
+    cmd = `sudo bash "${base}/ubuntu-resize/reserve.sh" --dry-run${dropSwap} ${size}`;
   } else if (kind === 'reserve') {
     const size = askSize();
     if (!size) return;
-    if (!confirm(`ISO パーティション (${size}) の作成を予約しますか？\n\n・事前に「計画を確認」(--dry-run) とディスクのバックアップを推奨します\n・予約後、再起動時に initramfs がルート(ext4)を縮小して /iso パーティションを作成します\n・途中で電源を切らないでください\n\nターミナルで内容を確認し、プロンプトに yes と入力してください`)) return;
-    cmd = `sudo bash "${base}/ubuntu-resize/reserve.sh" ${size}`;
+    const swapNote = dropSwap
+      ? '\n・swapファイルも削除します (fstab も修正されます。ターミナルで確認プロンプトが出ます)' : '';
+    if (!confirm(`ISO パーティション (${size}) の作成を予約しますか？\n\n・事前に「計画を確認」(--dry-run) とディスクのバックアップを推奨します\n・予約後、再起動時に initramfs がルート(ext4)を縮小して /iso パーティションを作成します\n・途中で電源を切らないでください${swapNote}\n\nターミナルで内容を確認し、プロンプトに yes と入力してください`)) return;
+    cmd = `sudo bash "${base}/ubuntu-resize/reserve.sh"${dropSwap} ${size}`;
   } else if (kind === 'cancel') {
     if (!confirm('ISO パーティション作成の予約を取り消しますか？\n\n再起動前にのみ有効です (縮小はまだ実行されていません)。')) return;
     cmd = `sudo bash "${base}/ubuntu-resize/reserve.sh" --cancel`;

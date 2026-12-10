@@ -255,14 +255,32 @@ main() {
     local MIN_BLOCKS="" MARGIN_BLOCKS=$(( (MARGIN_BYTES + BLOCK_SIZE - 1) / BLOCK_SIZE ))
     MIN_BLOCKS=$(resize2fs -P "$ROOT_SRC" 2>/dev/null | awk '/^Estimated minimum/{print $NF}' || true)
     if [[ "$MIN_BLOCKS" =~ ^[0-9]+$ ]]; then
-        ((ROOT_NEW_BLOCKS >= MIN_BLOCKS + MARGIN_BLOCKS)) || \
-            die "FS を $(human $ROOT_NEW_BYTES) まで縮められません (最小 $(human $((MIN_BLOCKS * BLOCK_SIZE))) + 余裕 $(human $MARGIN_BYTES) が必要)。swap ファイルの削除 (--drop-swapfile) も検討してください"
+        if ((ROOT_NEW_BLOCKS < MIN_BLOCKS + MARGIN_BLOCKS)); then
+            # 現在の使用状況で指定できる ISO サイズの上限を割り出して案内する
+            # (plain: ルートパーティション全体 / lvm: LV 全体から必要量を引いた残り)
+            local CUR_BYTES=$((ROOT_SECTORS * SECTOR_SIZE))
+            if [[ "$MODE" == "lvm" ]]; then
+                CUR_BYTES=$LV_BYTES
+            fi
+            local MAX_ISO_BYTES=$((CUR_BYTES - (MIN_BLOCKS + MARGIN_BLOCKS) * BLOCK_SIZE))
+            if ((MAX_ISO_BYTES < 0)); then MAX_ISO_BYTES=0; fi
+            local MAX_ISO_GIB=$((MAX_ISO_BYTES / 1024 / 1024 / 1024))
+            die "FS を $(human $ROOT_NEW_BYTES) まで縮められません (最小 $(human $((MIN_BLOCKS * BLOCK_SIZE))) + 余裕 $(human $MARGIN_BYTES) が必要)。現在の使用状況で指定できる ISO サイズは最大 ${MAX_ISO_GIB}GiB 程度です。swap ファイルの削除 (--drop-swapfile) や e4defrag / による断片化解消も検討してください"
+        fi
     else
         echo "警告: resize2fs -P をマウント中に実行できませんでした。次回起動時に再確認します"
         local USED_BYTES
         USED_BYTES=$(df -B1 --output=used / | tail -1)
-        ((ROOT_NEW_BYTES >= USED_BYTES + MARGIN_BYTES)) || \
-            die "使用量 ($(human "$USED_BYTES")) に対して余裕が足りません"
+        if ((ROOT_NEW_BYTES < USED_BYTES + MARGIN_BYTES)); then
+            local CUR_BYTES2=$((ROOT_SECTORS * SECTOR_SIZE))
+            if [[ "$MODE" == "lvm" ]]; then
+                CUR_BYTES2=$LV_BYTES
+            fi
+            local MAX_ISO_BYTES2=$((CUR_BYTES2 - USED_BYTES - MARGIN_BYTES))
+            if ((MAX_ISO_BYTES2 < 0)); then MAX_ISO_BYTES2=0; fi
+            local MAX_ISO_GIB2=$((MAX_ISO_BYTES2 / 1024 / 1024 / 1024))
+            die "使用量 ($(human "$USED_BYTES")) + 余裕 ($(human $MARGIN_BYTES)) が必要です。現在の使用状況で指定できる ISO サイズは最大 ${MAX_ISO_GIB2}GiB 程度です。swap ファイルの削除 (--drop-swapfile) も検討してください"
+        fi
     fi
 
     echo
