@@ -4096,6 +4096,23 @@ async function openVentoyUI() {
   }
 }
 
+// fetch に上限時間を付け、応答が返らないまま「...しています」表示が固まらないようにする。
+async function fetchWithTimeout(url, options = {}, timeoutMs = 45000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function opencodeErrorText(e) {
+  return e && e.name === 'AbortError'
+    ? 'タイムアウトしました (45秒)。OpenCode サービスの状態を確認してください。'
+    : e.message;
+}
+
 // --- Webアプリ: OpenCode Desktop ---
 // 公式 CLI (curl インストーラ) と Desktop (.deb) で導入し、
 // Tailscale Serve の HTTPS:3379 でテールネット内のみ公開する。
@@ -4231,7 +4248,7 @@ async function restartOpenCodeDesktop() {
     el.textContent = 'OpenCodeサービスを再起動しています...';
   }
   try {
-    const resp = await fetch('/api/opencode-desktop/restart', { method: 'POST' });
+    const resp = await fetchWithTimeout('/api/opencode-desktop/restart', { method: 'POST' });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
     if (!data.success) throw new Error(data.message || '再起動に失敗しました');
@@ -4240,7 +4257,7 @@ async function restartOpenCodeDesktop() {
       el.textContent = data.message || 'OpenCodeサービスを再起動しました。';
     }
   } catch (e) {
-    showOpenCodeError(`OpenCodeサービスの再起動に失敗しました: ${e.message}`);
+    showOpenCodeError(`OpenCodeサービスの再起動に失敗しました: ${opencodeErrorText(e)}`);
   }
 }
 
@@ -4320,7 +4337,7 @@ async function showOpenCodePairLink() {
     el.textContent = 'ペアリングリンクを発行しています...';
   }
   try {
-    const resp = await fetch('/api/opencode-desktop/pair', { method: 'POST' });
+    const resp = await fetchWithTimeout('/api/opencode-desktop/pair', { method: 'POST' });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
     if (!data.success) throw new Error(data.message || 'ペアリングリンクを取得できませんでした');
@@ -4328,7 +4345,7 @@ async function showOpenCodePairLink() {
     showOpenCodeInfo('Pairing link (1回限り・5分で失効)', data.link,
                      'このリンクをブラウザで開くとサインインできます。', true);
   } catch (e) {
-    showOpenCodeError(`ペアリングリンクの取得に失敗しました: ${e.message}`);
+    showOpenCodeError(`ペアリングリンクの取得に失敗しました: ${opencodeErrorText(e)}`);
   }
 }
 
@@ -4339,14 +4356,14 @@ async function showOpenCodePassword() {
     el.textContent = 'パスワードを確認しています...';
   }
   try {
-    const resp = await fetch('/api/opencode-desktop/password');
+    const resp = await fetchWithTimeout('/api/opencode-desktop/password');
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
     if (!data.success) throw new Error(data.message || 'パスワードを取得できませんでした');
     showOpenCodeInfo('Basic認証パスワード (ユーザー名: opencode)', data.password,
                      '秘密情報です。画面から離れる際は「非表示」を押してください。');
   } catch (e) {
-    showOpenCodeError(`パスワードの取得に失敗しました: ${e.message}`);
+    showOpenCodeError(`パスワードの取得に失敗しました: ${opencodeErrorText(e)}`);
   }
 }
 

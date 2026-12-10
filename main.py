@@ -4576,8 +4576,9 @@ async def speedtest_run():
 # ============================================================
 # 7.x Webアプリ: OpenCode Desktop のペアリングリンク / パスワード
 # ============================================================
-# どちらもユーザーの設定 (~/.config/opencode) を参照するため、プライマリ
-# ユーザーとして実行する。秘密情報なのでログには出さず、UI にだけ返す。
+# どちらもサービスの所有者の設定 (~/.config/opencode) を参照するため、
+# 実際に 49374 を待ち受けているサービス所有者として実行する (下記参照)。
+# 秘密情報なのでログには出さず、UI にだけ返す。
 OPENCODE_DESKTOP_SERVE_PORT = 3379
 
 
@@ -4587,6 +4588,48 @@ def _as_user_cmd(username: str, cmd: str) -> str:
     if IS_ROOT:
         return base
     return f"sudo {base}"
+
+
+def _opencode_service_owner() -> tuple[str, str]:
+    """49374 を待ち受けている OpenCode サービスの所有ユーザー (username, home) を返す。
+
+    別ユーザーのサービスが 49374 を占有していると、プライマリユーザーで
+    `opencode pair` を実行してもポート競合で失敗する (約20秒のリトライ後に
+    エラー)。ペアリング/パスワード/再起動は、実際に待ち受けているサービスの
+    所有者として実行することで、そのサービスに対する操作として成立させる。
+    待ち受けが無い/特定できない場合はプライマリユーザーにフォールバックする
+    (その場合は実行時にそのユーザーのサービスが自動起動する)。
+    """
+    username, home, _shell = get_primary_user()
+    try:
+        r = subprocess.run(
+            ["ss", "-ltnp", "sport = :49374"],
+            capture_output=True, text=True, timeout=5,
+        )
+        m = re.search(r"pid=(\d+)", r.stdout or "")
+        if not m:
+            return username, home
+        pid = int(m.group(1))
+        with open(f"/proc/{pid}/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("Uid:"):
+                    uid = int(line.split()[1])
+                    pw = pwd.getpwuid(uid)
+                    return pw.pw_name, pw.pw_dir
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+    return username, home
+
+
+def _opencode_error_summary(text: str, limit: int = 300) -> str:
+    """opencode のエラー出力から要点 (Error: 行) を抽出して返す。
+
+    スタックトレース末尾だけを返すと原因が分からないため、先頭の Error 行を優先する。"""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    errs = [l for l in lines if l.startswith("Error:")]
+    chosen = errs[:2] if errs else lines[:2]
+    summary = " ".join(chosen)
+    return summary[:limit]
 
 
 @app.get("/api/opencode-desktop/user")
@@ -4610,14 +4653,13 @@ async def opencode_desktop_user():
             "runtime_dir": runtime if os.path.isdir(runtime) else ""}
 
 
-def _opencode_bin() -> str:
+def _opencode_bin(home: str) -> str:
     """service / pair に対応する opencode を解決して返す。
 
-    Ubuntu の公式インストーラが配置する ~/.opencode/bin/opencode を優先し、
-    無ければ /usr/bin/opencode、PATH の opencode の順に探す。
-    service サブコマンドが存在するものだけを採用する。
+    指定ユーザーのホームにある公式インストーラ配置の
+    ~/.opencode/bin/opencode を優先し、無ければ /usr/bin/opencode、
+    PATH の opencode の順に探す。service サブコマンドが存在するものだけを採用する。
     """
-    _username, home, _shell = get_primary_user()
     candidates = [
         os.path.join(home, ".opencode", "bin", "opencode"),
         "/usr/bin/opencode",
@@ -4644,13 +4686,15 @@ def _opencode_bin() -> str:
 @app.post("/api/opencode-desktop/pair")
 async def opencode_desktop_pair():
     """Web UI サインイン用のペアリングリンクを発行する (1回限り・5分で失効)。"""
-    username, home, _shell = get_primary_user()
+    # 実際に 49374 を待ち受けているサービスの所有者として実行する。
+    # プライマリユーザーと所有者が異なるとポート競合で約20秒リトライして失敗する。
+    username, home = _opencode_service_owner()
     base = await _tailscale_https_url(OPENCODE_DESKTOP_SERVE_PORT)
     if not base:
         return {"success": False,
                 "message": "Tailscale のホスト名を取得できませんでした。Tailscale の接続を確認してください。"}
     base = base.rstrip("/")
-    opencode = _opencode_bin()
+    opencode = _opencode_bin(home)
     r = await run_cmd(
         _as_user_cmd(username, f"{opencode} pair --url {shlex.quote(base)}"),
         timeout=30, extra_env={"HOME": home},
@@ -4661,13 +4705,16 @@ async def opencode_desktop_pair():
         # トークン付きリンクはベース URL より長いため、最長のものを採用する。
         link = max(urls, key=len).rstrip(".,;)")
         return {"success": True, "link": link}
-    return {"success": False, "message": combined[-500:] or "ペアリングリンクを取得できませんでした"}
+    return {"success": False,
+            "message": _opencode_error_summary(combined) or "ペアリングリンクを取得できませんでした"}
 
 
 @app.get("/api/opencode-desktop/password")
 async def opencode_desktop_password():
-    """service.json に保存された自動生成パスワードを返す。"""
-    username, home, _shell = get_primary_user()
+    """service.json に保存された自動生成パスワードを返す。
+
+    実際に待ち受けているサービスの所有者の service.json を読む。"""
+    username, home = _opencode_service_owner()
     path = os.path.join(home, ".config", "opencode", "service.json")
     r = await run_cmd(_as_user_cmd(username, f"cat {shlex.quote(path)}"),
                       timeout=10, extra_env={"HOME": home})
@@ -4734,14 +4781,17 @@ async def opencode_desktop_url():
 
 @app.post("/api/opencode-desktop/restart")
 async def opencode_desktop_restart():
-    """OpenCode のバックグラウンドサービスを再起動する。"""
-    username, home, _shell = get_primary_user()
-    opencode = _opencode_bin()
+    """OpenCode のバックグラウンドサービスを再起動する。
+
+    実際に待ち受けているサービスの所有者として再起動する。"""
+    username, home = _opencode_service_owner()
+    opencode = _opencode_bin(home)
     r = await run_cmd(_as_user_cmd(username, f"{opencode} service restart"),
                       timeout=60, extra_env={"HOME": home})
     output = (r["stdout"] or r["stderr"] or "").strip()[-500:]
     if r["returncode"] != 0:
-        return {"success": False, "message": output or "OpenCodeサービスの再起動に失敗しました。"}
+        return {"success": False,
+                "message": _opencode_error_summary(output) or "OpenCodeサービスの再起動に失敗しました。"}
     return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
 
 
