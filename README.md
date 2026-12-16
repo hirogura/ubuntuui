@@ -1,7 +1,14 @@
 # ubuntu-UI
 
-Webベースのサーバー管理ツール (現在のバージョン: **v.4.6.1**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール (現在のバージョン: **v.6.0.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべてこのリポジトリに同梱しています。
+
+## v.6.0.0 の主な変更点
+
+- 「アプリ/設定」の「OpenCode Desktop」カードに「noVNC同時表示」と「SelfRDP同時表示」ボタンと、「最小化で起動する」チェックボックスを追加しました (cachy-UI v5.9.0〜v6.1.3 の移植)。「noVNC同時表示」は OpenCode (左) + このPCの画面 (右・noVNC) の分割ページを別タブで開きます。「SelfRDP同時表示」は右ペインに既存の SelfRDP (RDP) の「リモート操作」タブだけを表示します。
+- 「リモート操作」に「VNCで接続」カードを追加しました。RDP サーバー設定なしでこのPCを操作できます。表示サイズは「小 (既定) / 中 / 大」から切り替えられます。VNC サーバーとパスワードは「noVNC同時表示」と共用します。
+- VNC サーバーはセッションと導入状況から自動選択します (Wayland: TigerVNC `w0vncserver` / GNOME リモートデスクトップの VNC / 同梱のポータルブリッジ (`portalvnc.py`、xdg ポータル経由で画面取得と RFB 配信を行う) / KRfb、X11: TigerVNC `x0vncserver`・`x0tigervncserver`)。VNC パスワードは自動生成してサーバー側に 0600 で保存するため毎回の入力は不要で、初回認証 (Wayland の画面共有の許可) を一度済ませれば PC 再起動後もダイアログなしで接続できます (restore token を保存)。X11 セッションでは画面共有の許可自体が出ません。VNC 接続も ubuntu-UI と同じ 3355 番経由のため、新しい公開ポートは作りません。
+- 「最小化で起動する」は、KDE Plasma では KWin ウィンドウルールで、GNOME (Ubuntu の既定) では最小化用の GNOME Shell 拡張機能で設定します。次に起動するウィンドウから最小化して起動し、タスクバーから通常どおり復元できます。
 
 ## v.4.6.1 の主な変更点
 
@@ -64,10 +71,10 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 | Disk Manager | 同梱ソースからオンデマンド導入。パーティションのマウント（一時/永続）・作成・拡張・削除、LVM (VG/LV) の作成・リサイズ・削除。右ペインの専用ページに `/diskmanager/` プロキシ経由で埋め込み表示 |
 | GRUB編集 | GRUBエントリーの一覧・削除、ISOループブートエントリーの追加、GRUB設定バックアップのクリーンアップ、次回起動時のみGRUBメニューを表示。ISOは `/iso` 内のものを検索するほか、WebからUbuntu ISO（releases.ubuntu.com）や任意URLのISOをダウンロード（進捗表示・キャンセル対応）可能。EFIブートエントリーの参考表示もあり。「/iso 状態」カードでは /iso パーティションと ISO ファイル、Clonezilla 登録状態を表示し、/iso 未マウント時は同梱スクリプト (ubuntu-resize) でディスク後半への /iso パーティション作成を計画確認・予約・取消できます (再起動時に initramfs が ext4 ルートを縮小して作成) |
 | 連携アプリ (selfEx / selfcode / Easy LXD / VM Manager) | 各アプリを同梱ソースからオンデマンド導入。未インストールなら確認ダイアログ後にターミナルでインストール。導入後は右ペインの専用ページに各アプリのプロキシ経由で埋め込み表示 (別ポート不要) |
-| リモート操作 | 同梱の SelfRDP の IronRDP WASM クライアントを内蔵。この PC (127.0.0.1:3389) 専用で、ユーザー名・任意パスワード・解像度を指定して接続。表示は「縮小して全体表示」(既定) / 「ウィンドウに合わせる」 / 「原寸大」から選択。方式は自動判定、描画は軽量化固定。接続中は半角/全角・変換・無変換・Ctrl+Alt+Del・Win・Alt+Tab の特殊キーを送信可能。未導入時はターミナルでインストール |
+| リモート操作 | VNCで接続 (noVNC) と、同梱の SelfRDP の IronRDP WASM クライアントによる RDP 接続を内蔵。RDP はこの PC (127.0.0.1:3389) 専用で、ユーザー名・任意パスワード・解像度を指定して接続。表示は「縮小して全体表示」(既定) / 「ウィンドウに合わせる」 / 「原寸大」から選択。方式は自動判定、描画は軽量化固定。接続中は半角/全角・変換・無変換・Ctrl+Alt+Del・Win・Alt+Tab の特殊キーを送信可能。未導入時はターミナルでインストール。VNC は表示サイズ「小/中/大」を切替可能で、RDP サーバー設定なしに利用可能 (VNC サーバーは自動選択・初回のみ apt で導入、パスワードは自動生成して保存。VNC カードは SelfRDP 未導入時も表示されます) |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロード（進捗・キャンセル対応）にも対応 |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外フォルダ設定、cronによるスケジュール設定（頻度・保持数・メール抑止）。インストールもWebから実施可能 |
-| アプリ/設定 | 各アプリのインストール、Bing壁紙の自動取得・設定、デスクトップショートカットの作成、Ventoy-UI（Webアプリ）の導入・起動、OpenCode Desktop の導入 (公式 CLI + Desktop `.deb`、Tailscale Serve の HTTPS:3379 でテールネット内のみ公開) とペアリングリンク・パスワード表示、ノートPCの蓋閉じスリープ抑止の設定、セキュリティ（SSHをTailnet内限定に変更 / SSHを無効化。Ubuntu の `ssh.socket` による socket activation も含めて停止するため、無効化後は 22 番ポートの待受も解除され「公開ポート」の検出に出なくなります） |
+| アプリ/設定 | 各アプリのインストール、Bing壁紙の自動取得・設定、デスクトップショートカットの作成、Ventoy-UI（Webアプリ）の導入・起動、OpenCode Desktop の導入 (公式 CLI + Desktop `.deb`、Tailscale Serve の HTTPS:3379 でテールネット内のみ公開) とペアリングリンク・パスワード表示、「noVNC同時表示」(OpenCode + このPCの画面の分割ページ) ・「SelfRDP同時表示」(右ペインにリモート操作タブを表示する分割ページ) ・「最小化で起動する」チェックボックス (GNOME では Shell 拡張機能、KDE では KWin ルールで設定)、ノートPCの蓋閉じスリープ抑止の設定、セキュリティ（SSHをTailnet内限定に変更 / SSHを無効化。Ubuntu の `ssh.socket` による socket activation も含めて停止するため、無効化後は 22 番ポートの待受も解除され「公開ポート」の検出に出なくなります） |
 | スピードテスト | Ookla 公式 Speedtest CLI のインストールと、日本のサーバーでの回線速度計測 (下り/上り・Ping・ジッタ・パケットロス・結果 URL を表示) |
 | ubuntu-UI一括管理 | Tailnet内で稼働中のubuntu-UIを自動検出して一覧表示。ピン留めしたサーバー（ホスト名/CPU使用率・温度/メモリ使用率/ディスク使用量）をページ上部に固定表示し、ホスト名クリックで新しいタブで開く。更新間隔と「タブ非表示時に更新停止」をブラウザに保存可能 |
 | システム操作 | ubuntu-UIのリフレッシュ（ブラウザ再読み込み）・再起動・アップデート（セルフアップデート）、PC本体の再起動・シャットダウン |
@@ -107,6 +114,10 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 - **Tailscale Serve の公開ポートは増やしません**。WASM アセットは ubuntu-UI の `/api/remotedesktop/assets/` から、Gateway への RDCleanPath WebSocket は `/ws/remotedesktop/jet` から中継するため、ブラウザは ubuntu-UI と同じ 3355 番だけを見ます。SelfRDP 単体の既定ポート 3375 とも衝突しません。
 - SelfRDP 本体は Gateway `:7171` と制御 API `:7172` のループバックだけで動きます。
 - RDP サーバー (GNOME の「リモートデスクトップ」= KRDP など) がこの PC で待受していないと接続できません。
+- **VNCで接続**: RDP サーバーなしでこの PC を操作できます。VNC サーバー (127.0.0.1:5910) はセッションと導入状況から自動選択します (Wayland: TigerVNC `w0vncserver` / GNOME リモートデスクトップの VNC / 同梱のポータルブリッジ (`portalvnc.py`) / KRfb、X11: TigerVNC `x0vncserver`・`x0tigervncserver`)。無い場合は初回接続時に apt で導入し、ユーザーサービスとして起動します。表示は「小 (既定) / 中 / 大」から切り替えられます (選択はブラウザ内保持)。
+- VNC パスワードは自動生成してサーバー側 (`~/.config/ubuntuui-novnc/`、0600) に保存し、接続時に自動入力します。Wayland の画面共有の許可ダイアログが出る方式では初回のみ実機 (または SelfRDP) で許可が必要ですが、許可は記憶されるため PC 再起動後もダイアログなしで接続できます (restore token を保持。TigerVNC w0 では token 形式の不一致対策で PermissionStore への別名キー複製も行います)。X11 セッションや GNOME リモートデスクトップの VNC (パスワード認証) では許可ダイアログ自体が出ません。
+- VNC も **Tailscale Serve の公開ポートは増やしません**。noVNC 資産は `/novnc-desktop/` から、WebSocket は `/novnc-desktop/websockify` から同一オリジンで中継するため、ブラウザは ubuntu-UI と同じ 3355 番だけを見ます。なお TigerVNC 方式以外の VNC サーバー (KRfb / GNOME) はループバック以外にも待受する場合がありますが、パスワード認証必須 (自動生成) です。
+- 「アプリ/設定」の「OpenCode Desktop」カードの「noVNC同時表示」では OpenCode (左) + このPCの画面 (右・noVNC) の分割ページ (`static/novnc-screen.html`) を、「SelfRDP同時表示」では右ペインを「リモート操作」タブだけを表示する埋め込みモードにした分割ページ (`static/selfrdp-screen.html`、`?view=remotedesktop`) を、それぞれ別タブで開きます。
 
 ### アプリ/設定について
 
@@ -294,7 +305,8 @@ sudo systemctl stop ubuntuui
     ├── /selfex/         → selfEx (同梱、HTTP/WebSocket 中継)
     ├── /vmmanager/      → VM Manager + noVNC (同梱、SSH WS/websockify 中継)
     ├── /easylxd/        → Easy LXD (同梱、HTTP/SSE/WebSocket 中継)
-    └── リモート操作     → SelfRDP (同梱、WASM 配信 / Gateway WebSocket 中継)
+    ├── リモート操作     → SelfRDP (同梱、WASM 配信 / Gateway WebSocket 中継)
+    └── VNCで接続        → VNC サーバー (127.0.0.1:5910、方式自動選択) / noVNC + WebSocket 中継
                           ※ どれも追加の公開ポートは不要
 
 [別サービス・Tailscale Serve 経由]

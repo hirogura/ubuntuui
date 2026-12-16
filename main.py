@@ -16,6 +16,7 @@ import platform
 import pty
 import pwd
 import re
+import secrets
 import select
 import shlex
 import shutil
@@ -45,7 +46,7 @@ from fastapi.templating import Jinja2Templates
 
 IS_ROOT = os.getuid() == 0
 
-app = FastAPI(title="ubuntu-UI", version="v.4.6.1")
+app = FastAPI(title="ubuntu-UI", version="v.6.0.0")
 
 
 @app.middleware("http")
@@ -239,21 +240,28 @@ async def selfex_websocket(websocket: WebSocket, ws_path: str):
 
 
 # --- Helper: run shell command ---
-async def run_cmd(cmd: str, timeout: int = 30, extra_env: dict | None = None) -> dict:
-    """Run a shell command and return stdout, stderr, returncode."""
+async def run_cmd(cmd: str, timeout: int = 30, extra_env: dict | None = None,
+                  stdin_data: str | None = None) -> dict:
+    """Run a shell command and return stdout, stderr, returncode.
+
+    stdin_data を指定すると標準入力に書き込む (対話コマンドの自動応答用)。
+    """
     try:
         env = os.environ.copy()
         env["DEBIAN_FRONTEND"] = "noninteractive"
         if extra_env:
             env.update(extra_env)
 
+        stdin_arg = asyncio.subprocess.PIPE if stdin_data is not None else None
         proc = await asyncio.create_subprocess_shell(
             cmd,
+            stdin=stdin_arg,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        feed = stdin_data.encode("utf-8") if stdin_data is not None else None
+        stdout, stderr = await asyncio.wait_for(proc.communicate(feed), timeout=timeout)
         return {
             "stdout": stdout.decode("utf-8", errors="replace"),
             "stderr": stderr.decode("utf-8", errors="replace"),
@@ -4795,6 +4803,571 @@ async def opencode_desktop_restart():
     return {"success": True, "message": "OpenCodeサービスを再起動しました。", "output": output}
 
 
+# --- 共通: ログイン中デスクトップセッションの検出 ---
+# ubuntu-UI (root) には DISPLAY 等が引き継がれないため、ログイン中の
+# ユーザープロセスの environ から引く (下記の noVNC / 最小化 共通)。
+_DESKTOP_ENV_KEYS = (
+    "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
+    "XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP",
+)
+
+
+def _as_bool(value) -> bool:
+    """JSON の真偽値を解釈する (文字列の false / 0 も False として扱う)。"""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("false", "0", "no", "off", "disable", "disabled")
+    return bool(value)
+
+
+def _detect_desktop_session(uid: int) -> dict[str, str] | None:
+    """指定 UID のデスクトップセッション環境を /proc から検出する。
+
+    複数の候補があれば、環境変数の揃ったものを優先する。
+    値は返却用ではなく起動コマンド組み立て専用とし、API では返さない。
+    """
+    best: dict[str, str] | None = None
+    best_score = -1
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                entries = f.read().split(b"\0")
+        except OSError:
+            continue
+        env: dict[str, str] = {}
+        for entry in entries:
+            key, sep, value = entry.partition(b"=")
+            if sep:
+                env[key.decode("utf-8", errors="replace")] = \
+                    value.decode("utf-8", errors="replace")
+        if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+            continue
+        if not env.get("XDG_RUNTIME_DIR"):
+            continue
+        picked = {k: env[k] for k in _DESKTOP_ENV_KEYS
+                  if env.get(k) and "\n" not in env[k] and "\r" not in env[k]}
+        score = len(picked)
+        if score > best_score:
+            best, best_score = picked, score
+    return best
+
+
+def _user_has_proc(uid: int, needle: bytes) -> bool:
+    """指定 UID のプロセスの cmdline に needle を含むものがあるか。"""
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return False
+    for pid in pids:
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if needle in f.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _desktop_kind(uid: int, session_env: dict[str, str] | None) -> str:
+    """「最小化で起動する」をどの仕組みで実現するか (kde / gnome / 空) を返す。"""
+    desktop = " ".join(
+        (session_env or {}).get(k, "")
+        for k in ("XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "XDG_SESSION_DESKTOP"))
+    upper = desktop.upper()
+    if "KDE" in upper or _user_has_proc(uid, b"/kwin_") or _user_has_proc(uid, b"kwin_wayland"):
+        return "kde"
+    if "GNOME" in upper or "UBUNTU" in upper or _user_has_proc(uid, b"gnome-shell"):
+        return "gnome"
+    return ""
+
+
+# --- OpenCode Desktop: 最小化で起動する ---
+# アプリ側に最小化起動のオプションは無いため、デスクトップ環境ごとに
+# ウィンドウ側の仕組みで「起動時に最小化」を実現する。
+# - KDE Plasma: KWin ウィンドウルール (~/.config/kwinrulesrc) に
+#   OpenCode のウィンドウ (wmclass: ai.opencode.desktop) の最小化ルールを置く
+#   (cachy-UI と同じ方式。minimizerule=3 は新規ウィンドウの初回マッピング時だけ
+#   適用され、既存ウィンドウには影響せず、起動後はタスクバーから復元できる)。
+# - GNOME (Ubuntu の既定): KWin ルールに相当する仕組みが無いため、最小化用の
+#   GNOME Shell 拡張機能をログイン時に有効化し、新しく作られる OpenCode の
+#   ウィンドウ (wm_class / アプリ ID / タイトルで判定) を最小化する。
+OPENCODE_DESKTOP_MINIMIZE_RULE_ID = str(
+    uuid.uuid5(uuid.NAMESPACE_URL, "ubuntuui:opencode-desktop-minimized-start"))
+OPENCODE_DESKTOP_WMCLASS = "ai.opencode.desktop"
+GNOME_MINIMIZE_EXT_UUID = "ubuntuui-opencode-minimize@ubuntuui.local"
+
+_OPENCODE_MINIMIZE_EXT_JS = """import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import GLib from 'gi://GLib';
+
+const OPENCODE_WM_CLASS = 'ai.opencode.desktop';
+
+function isOpenCodeWindow(win) {
+    try {
+        const wmClass = win.get_wm_class ? win.get_wm_class() : null;
+        if (wmClass && wmClass === OPENCODE_WM_CLASS)
+            return true;
+    } catch (e) {}
+    try {
+        const appId = win.get_gtk_app_id ? win.get_gtk_app_id() : null;
+        if (appId && appId === OPENCODE_WM_CLASS)
+            return true;
+    } catch (e) {}
+    try {
+        const title = win.get_title ? win.get_title() : '';
+        if (title && title.includes('OpenCode'))
+            return true;
+    } catch (e) {}
+    return false;
+}
+
+export default class UbuntuuiOpencodeMinimizeExtension extends Extension {
+    enable() {
+        this._handler = global.display.connect('window-created', (_display, win) => {
+            this._scheduleMinimize(win);
+        });
+    }
+
+    _scheduleMinimize(win) {
+        // ウィンドウがマップされる前に最小化すると効かない場合があるため少し待つ。
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+            try {
+                if (isOpenCodeWindow(win) && !win.minimized)
+                    win.minimize();
+            } catch (e) {}
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    disable() {
+        if (this._handler) {
+            global.display.disconnect(this._handler);
+            this._handler = null;
+        }
+    }
+}
+"""
+
+
+def _parse_kconfig_sections(config_path: str) -> dict[tuple, dict[str, str]]:
+    """KConfig ファイルを {セクションのグループ列: {キー(小文字): 値}} として読む。"""
+    sections: dict[tuple, dict[str, str]] = {}
+    current: tuple | None = None
+    try:
+        with open(config_path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return sections
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = tuple(line[1:-1].split("]["))
+            sections.setdefault(current, {})
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        sections[current][key.strip().lower()] = value.strip()
+    return sections
+
+
+def _opencode_minimize_rule_lines() -> list[str]:
+    return [
+        f"[{OPENCODE_DESKTOP_MINIMIZE_RULE_ID}]",
+        "Description=ubuntu-UI: OpenCode Desktop minimized on start",
+        "Enabled=true",
+        f"wmclass={OPENCODE_DESKTOP_WMCLASS}",
+        "wmclassmatch=2",
+        "wmclasscomplete=false",
+        "minimize=true",
+        "minimizerule=3",
+    ]
+
+
+def _opencode_minimize_state(kwinrulesrc_path: str | None = None) -> dict:
+    """「最小化で起動する」の現在の設定 (当該 KWin ウィンドウルールの有無) を返す。"""
+    if kwinrulesrc_path is None:
+        _username, home, _shell = get_primary_user()
+        kwinrulesrc_path = os.path.join(home, ".config", "kwinrulesrc")
+    sections = _parse_kconfig_sections(kwinrulesrc_path)
+    rule = sections.get((OPENCODE_DESKTOP_MINIMIZE_RULE_ID,), {})
+    order = [x.strip() for x in
+             sections.get(("General",), {}).get("order", "").split(",") if x.strip()]
+    rule_enabled = rule.get("enabled", "true").strip().lower() not in ("false", "0", "no", "off")
+    minimize = rule.get("minimize", "").strip().lower() in ("true", "1", "on", "yes")
+    enabled = (bool(rule) and OPENCODE_DESKTOP_MINIMIZE_RULE_ID in order
+               and rule_enabled and minimize)
+    detail = ("次に起動するウィンドウから最小化して起動します" if enabled
+              else "通常どおり前面に表示して起動します")
+    return {"enabled": enabled, "detail": detail,
+            "backend": "kde", "kwinrulesrc": kwinrulesrc_path}
+
+
+def _split_kconfig_blocks(text: str) -> list[tuple[str | None, list[str]]]:
+    """設定テキストをセクション単位のブロックに分ける (ヘッダー前は名前なしブロック)。"""
+    blocks: list[tuple[str | None, list[str]]] = [(None, [])]
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            blocks.append((stripped[1:-1], [raw]))
+        else:
+            blocks[-1][1].append(raw)
+    return blocks
+
+
+def _join_kconfig_blocks(blocks: list[tuple[str | None, list[str]]]) -> str:
+    chunks = ["\n".join(lines).strip("\n") for _name, lines in blocks]
+    chunks = [c for c in chunks if c.strip()]
+    return "\n\n".join(chunks) + "\n" if chunks else ""
+
+
+def _opencode_minimize_text(text: str, enabled: bool) -> str:
+    """kwinrulesrc テキストに当該ルールを追加 (有効化) / 削除 (無効化) する。"""
+    rule_id = OPENCODE_DESKTOP_MINIMIZE_RULE_ID
+    blocks = _split_kconfig_blocks(text)
+    if enabled:
+        found = False
+        for name, lines in blocks:
+            if name == rule_id:
+                lines[:] = _opencode_minimize_rule_lines()
+                found = True
+        if not found:
+            blocks.append((rule_id, _opencode_minimize_rule_lines()))
+    else:
+        blocks = [(name, lines) for name, lines in blocks if name != rule_id]
+    # [General] Order への登録/解除
+    general = next((lines for name, lines in blocks if name == "General"), None)
+    order: list[str] = []
+    order_idx = None
+    if general is not None:
+        for idx, raw in enumerate(general):
+            if "=" in raw and raw.partition("=")[0].strip().lower() == "order":
+                order_idx = idx
+                order = [x.strip() for x in raw.partition("=")[2].split(",") if x.strip()]
+                break
+    if enabled and rule_id not in order:
+        order.append(rule_id)
+    if not enabled:
+        order = [x for x in order if x != rule_id]
+    if general is None and enabled:
+        general = ["[General]"]
+        blocks.insert(1 if blocks and blocks[0][0] is None else 0, ("General", general))
+        order_idx = None
+    if general is not None:
+        if order:
+            line = f"Order={','.join(order)}"
+            if order_idx is not None:
+                general[order_idx] = line
+            else:
+                general.append(line)
+        elif order_idx is not None:
+            del general[order_idx]
+    if not enabled:
+        # [General] だけが残る場合はファイルを空にする (呼び出し側で削除する)
+        named = [(n, l) for n, l in blocks if n is not None and any(
+            "=" in x and not x.strip().startswith("[") for x in l)]
+        if not named:
+            return ""
+    return _join_kconfig_blocks(blocks)
+
+
+def _write_opencode_minimize_rule(username: str, enabled: bool,
+                                  kwinrulesrc_path: str | None = None) -> None:
+    """kwinrulesrc に当該ルールを書き込む (原子的に置換し、所有者はプライマリユーザーに戻す)。"""
+    if kwinrulesrc_path is None:
+        _username, home, _shell = get_primary_user()
+        kwinrulesrc_path = os.path.join(home, ".config", "kwinrulesrc")
+    try:
+        with open(kwinrulesrc_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        mode = os.stat(kwinrulesrc_path).st_mode & 0o7777
+    except OSError:
+        text, mode = "", 0o644
+    new_text = _opencode_minimize_text(text, enabled)
+    if not new_text.strip():
+        try:
+            os.unlink(kwinrulesrc_path)
+        except FileNotFoundError:
+            pass
+        return
+    directory = os.path.dirname(kwinrulesrc_path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".kwinrulesrc-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new_text)
+        os.chmod(tmp_path, mode)
+        _chown_user(tmp_path, username)
+        os.replace(tmp_path, kwinrulesrc_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+async def _reconfigure_kwin() -> dict:
+    """プライマリユーザーのセッションに KWin の再設定を通知する (best effort)。"""
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return {"returncode": -1, "stdout": "", "stderr": f"user not found: {username}"}
+    qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+    if not qdbus:
+        return {"returncode": -1, "stdout": "", "stderr": "qdbus6 / qdbus が見つかりません"}
+    runtime = f"/run/user/{uid}"
+    env_prefix = (
+        f"env HOME={shlex.quote(home)} XDG_RUNTIME_DIR={shlex.quote(runtime)} "
+        f"DBUS_SESSION_BUS_ADDRESS={shlex.quote('unix:path=' + runtime + '/bus')} "
+    )
+    return await run_cmd(
+        _as_user_cmd(username, f"{env_prefix}{shlex.quote(qdbus)} org.kde.KWin /KWin reconfigure"),
+        timeout=10,
+    )
+
+
+def _gnome_shell_versions() -> list[str]:
+    """実行中の GNOME Shell のメジャーバージョンを返す (拡張機能 metadata 用)。"""
+    try:
+        r = subprocess.run(
+            ["gnome-shell", "--version"], capture_output=True, text=True, timeout=5,
+        )
+        m = re.search(r"(\d+)\.", r.stdout or "")
+        if m:
+            return [m.group(1)]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return [str(v) for v in range(43, 55)]
+
+
+def _gnome_minimize_ext_dir(home: str) -> Path:
+    return (Path(home) / ".local" / "share" / "gnome-shell" / "extensions"
+            / GNOME_MINIMIZE_EXT_UUID)
+
+
+def _write_gnome_minimize_extension(username: str, home: str) -> Path:
+    """最小化用 GNOME Shell 拡張機能をユーザーの拡張機能置き場に置く (同期処理)。"""
+    ext_dir = _gnome_minimize_ext_dir(home)
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "name": "ubuntu-UI: OpenCode Desktop minimized on start",
+        "description": "Minimize OpenCode Desktop windows when they are created.",
+        "uuid": GNOME_MINIMIZE_EXT_UUID,
+        "shell-version": _gnome_shell_versions(),
+        "version": 1,
+    }
+    for name, content in (
+        ("metadata.json", json.dumps(metadata, ensure_ascii=False, indent=2) + "\n"),
+        ("extension.js", _OPENCODE_MINIMIZE_EXT_JS),
+    ):
+        target = ext_dir / name
+        target.write_text(content, encoding="utf-8")
+        os.chmod(target, 0o644)
+        _chown_user(str(target), username)
+    _chown_user(str(ext_dir), username)
+    parent = ext_dir.parent
+    while parent != Path(home) and str(parent).startswith(home):
+        _chown_user(str(parent), username)
+        parent = parent.parent
+    return ext_dir
+
+
+def _gnome_user_cmd(username: str, home: str, uid: int, cmd: str) -> str:
+    """ログイン中の GNOME セッションに対してユーザーとして実行するコマンドを作る。"""
+    runtime = f"/run/user/{uid}"
+    env_prefix = (
+        f"env HOME={shlex.quote(home)} XDG_RUNTIME_DIR={shlex.quote(runtime)} "
+        f"DBUS_SESSION_BUS_ADDRESS={shlex.quote('unix:path=' + runtime + '/bus')} "
+    )
+    return _as_user_cmd(username, env_prefix + cmd)
+
+
+def _gnome_minimize_state_sync(username: str, home: str, uid: int) -> dict:
+    """GNOME 拡張機能の有効状態を返す (同期処理)。"""
+    enabled = False
+    try:
+        r = subprocess.run(
+            _gnome_user_cmd(username, home, uid,
+                            "gsettings get org.gnome.shell enabled-extensions"),
+            shell=True, capture_output=True, text=True, timeout=10,
+        )
+        enabled = GNOME_MINIMIZE_EXT_UUID in (r.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        enabled = False
+    detail = ("次に起動するウィンドウから最小化して起動します" if enabled
+              else "通常どおり前面に表示して起動します")
+    return {"enabled": enabled, "detail": detail, "backend": "gnome",
+            "extension": GNOME_MINIMIZE_EXT_UUID}
+
+
+def _gnome_enabled_extensions(username: str, home: str, uid: int) -> list[str]:
+    """org.gnome.shell enabled-extensions の一覧を返す (同期処理)。"""
+    try:
+        r = subprocess.run(
+            _gnome_user_cmd(username, home, uid,
+                            "gsettings get org.gnome.shell enabled-extensions"),
+            shell=True, capture_output=True, text=True, timeout=10,
+        )
+        import ast
+        text = (r.stdout or "").strip()
+        if text.startswith("@as "):
+            text = text[4:].strip()
+        value = ast.literal_eval(text or "[]")
+        if isinstance(value, list):
+            return [str(v) for v in value]
+    except Exception:
+        pass
+    return []
+
+
+def _gnome_ext_live(username: str, home: str, uid: int) -> bool:
+    """拡張機能が実行中の GNOME Shell に認識されて有効か (同期処理)。
+
+    新しく置いたローカル拡張機能は実行中のシェルに認識されない場合があり
+    (再ログインで認識される)、その場合は False になる。
+    """
+    try:
+        r = subprocess.run(
+            _gnome_user_cmd(username, home, uid,
+                            "gnome-extensions list --enabled"),
+            shell=True, capture_output=True, text=True, timeout=10,
+        )
+        return GNOME_MINIMIZE_EXT_UUID in (r.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _set_gnome_minimize(username: str, home: str, uid: int, enabled: bool) -> bool:
+    """GNOME 拡張機能を有効/無効にする (同期処理)。成功したかを返す。
+
+    有効化は enabled-extensions 設定への登録で行う (次回ログインから確実に
+    読み込まれる)。実行中のシェルに認識される場合は即時有効化も試みるが、
+    新規配置の拡張機能は認識されず失敗し得るため、その成否は成功判定に含めない。
+    """
+    if enabled:
+        _write_gnome_minimize_extension(username, home)
+    current = _gnome_enabled_extensions(username, home, uid)
+    if enabled and GNOME_MINIMIZE_EXT_UUID not in current:
+        current.append(GNOME_MINIMIZE_EXT_UUID)
+    if not enabled:
+        current = [u for u in current if u != GNOME_MINIMIZE_EXT_UUID]
+    value = "[" + ", ".join(f"'{u}'" for u in current) + "]"
+    r = subprocess.run(
+        _gnome_user_cmd(username, home, uid,
+                        f"gsettings set org.gnome.shell enabled-extensions {shlex.quote(value)}"),
+        shell=True, capture_output=True, text=True, timeout=15,
+    )
+    if r.returncode != 0:
+        return False
+    # 即時反映できる環境ではそのまま読み込ませる (best effort)。
+    live_cmd = ("gnome-extensions enable " if enabled else "gnome-extensions disable ") \
+        + shlex.quote(GNOME_MINIMIZE_EXT_UUID)
+    subprocess.run(
+        _gnome_user_cmd(username, home, uid, live_cmd),
+        shell=True, capture_output=True, text=True, timeout=15,
+    )
+    return True
+
+
+def _opencode_minimize_state_any() -> dict:
+    """デスクトップ環境に応じた「最小化で起動する」の状態を返す。"""
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        uid = -1
+    if username == "root" or uid < 1000:
+        return {"enabled": False,
+                "detail": "ログインユーザーを特定できませんでした",
+                "backend": ""}
+    session_env = _detect_desktop_session(uid)
+    kind = _desktop_kind(uid, session_env)
+    if kind == "kde":
+        return _opencode_minimize_state()
+    if kind == "gnome":
+        return _gnome_minimize_state_sync(username, home, uid)
+    return {"enabled": False,
+            "detail": ("デスクトップセッション (GNOME / KDE) が見つかりませんでした。"
+                       "デスクトップにログインしてから再度お試しください。"),
+            "backend": ""}
+
+
+@app.get("/api/opencode-desktop/minimize-start")
+async def opencode_desktop_minimize_start_status():
+    """「最小化で起動する」の現在の設定を返す。"""
+    return await asyncio.to_thread(_opencode_minimize_state_any)
+
+
+@app.post("/api/opencode-desktop/minimize-start")
+async def opencode_desktop_minimize_start_set(req: Request):
+    """「最小化で起動する」を有効/無効にする (KDE: KWin ルール / GNOME: Shell 拡張)。"""
+    data = await _get_json(req)
+    if "enabled" not in data:
+        return {"success": False, "message": "enabled を指定してください。",
+                **_opencode_minimize_state_any()}
+    enabled = _as_bool(data.get("enabled"))
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return {"success": False, "message": f"ユーザー {username} が見つかりません。",
+                **_opencode_minimize_state_any()}
+    if username == "root" or uid < 1000:
+        return {"success": False,
+                "message": "ログインユーザーを特定できませんでした。"
+                           "root ではデスクトップの設定をしないため中止します。",
+                **_opencode_minimize_state_any()}
+    session_env = _detect_desktop_session(uid)
+    kind = _desktop_kind(uid, session_env)
+    if not kind:
+        return {"success": False,
+                "message": "デスクトップセッション (GNOME / KDE) が見つかりませんでした。"
+                           "デスクトップにログインしてから再度お試しください。",
+                **_opencode_minimize_state_any()}
+    reconfig_note = ""
+    try:
+        if kind == "kde":
+            await asyncio.to_thread(_write_opencode_minimize_rule, username, enabled)
+            reconfig = await _reconfigure_kwin()
+            if reconfig["returncode"] != 0:
+                reconfig_note = " KWin への即時反映はできませんでした。再ログイン後に反映されます。"
+        else:
+            ok = await asyncio.to_thread(_set_gnome_minimize, username, home, uid, enabled)
+            if not ok and enabled:
+                return {"success": False,
+                        "message": "GNOME Shell 拡張機能の有効化に失敗しました。"
+                                   "再ログイン後に再度お試しください。",
+                        **_opencode_minimize_state_any()}
+    except OSError as e:
+        return {"success": False, "message": f"設定の書き込みに失敗しました: {e}",
+                **_opencode_minimize_state_any()}
+    state = _opencode_minimize_state_any()
+    if state["enabled"] != enabled:
+        return {"success": False,
+                "message": "設定できませんでした (書き込み後の状態が一致していません)。"
+                           + ("反映には再ログインが必要な場合があります。" if kind == "gnome" else ""),
+                **state}
+    message = ("「最小化で起動する」を有効にしました"
+               " (次に起動するウィンドウから最小化して起動します)。" if enabled
+               else "「最小化で起動する」を無効にしました"
+                    " (通常どおり前面に表示して起動します)。")
+    if kind == "gnome" and enabled:
+        live = await asyncio.to_thread(_gnome_ext_live, username, home, uid)
+        if not live:
+            message += (" 初回は再ログイン後に反映されます"
+                        " (次回ログイン以降に有効になります)。")
+    return {"success": True, "message": message + reconfig_note, **state}
+
+
 @app.post("/api/opencode-desktop/headless-script")
 async def opencode_headless_script():
     """ヘッドレスブラウザの設定スクリプトを /tmp/opencode へ配置する。
@@ -4817,6 +5390,1107 @@ async def opencode_headless_script():
     except (OSError, KeyError) as e:
         return {"success": False, "message": f"設定スクリプトを配置できませんでした: {e}"}
     return {"success": True, "path": dest}
+
+
+# --- OpenCode Desktop: noVNC同時表示 / リモート操作: VNCで接続 (VNC サーバー) ---
+# 同じ VNC サーバー (127.0.0.1:5910) を両方から共用する。ブラウザへの中継は
+# websockify プロセスを立てず ubuntu-UI (3355) が同一オリジンで WebSocket<->TCP
+# を中継するため、新しい公開ポートは作らない。
+# VNC サーバーの方式はデスクトップセッションに合わせて自動選択する:
+# - Wayland + TigerVNC w0vncserver がある環境 (cachy-UI と同じ方式):
+#   xdg-desktop-portal (ScreenCast/RemoteDesktop) + PipeWire 経由で実画面を取得。
+#   初回のみ Portal の画面共有許可ダイアログが出るが、RememberDisplayChoice=Always
+#   で restore token が保存され、2回目以降は再起動後もダイアログなしで接続できる
+#   (token 形式の不一致対策は後述の同期処理で行う)。
+# - Wayland + GNOME リモートデスクトップの VNC (grdctl vnc 対応ビルドのみ。
+#   Ubuntu の標準パッケージは VNC 無効ビルドのため基本的に使われない):
+#   パスワード認証を設定すれば Portal の許可ダイアログ自体が出ない。
+# - Wayland + 同梱ポータルブリッジ (portalvnc.py、既定で使われる方式):
+#   w0vncserver が Debian/Ubuntu パッケージに無いため、ポータル経由の画面取得と
+#   RFB 配信を行う自前のブリッジを使う。persist_mode + restore token を保存する
+#   ため、初回の画面共有許可後は再起動後もダイアログなしで接続できる。
+# - Wayland + KRfb (apt で導入可、portal 経由、上記が使えない場合の予備):
+#   persist_mode + restore token を保存するため、初回の画面共有許可後は
+#   再起動後もダイアログなしで接続できる (unattended パスワード必須)。
+# - X11 + TigerVNC x0vncserver / x0tigervncserver (Debian の
+#   tigervnc-scraping-server): Portal を使わないため初回認証も不要。
+# VNC パスワードは自動生成し 0600 でサーバー側に保存するため、毎回の入力も不要。
+OPENCODE_NOVNC_PREFIX = "/novnc-desktop"
+DESKTOP_NOVNC_VNC_PORT = int(os.environ.get("DESKTOP_NOVNC_PORT", "5910"))
+DESKTOP_NOVNC_TIGER_UNIT = "ubuntuui-novnc.service"
+DESKTOP_NOVNC_KRFB_UNIT = "ubuntuui-krfb.service"
+DESKTOP_NOVNC_GRD_UNIT = "gnome-remote-desktop.service"
+
+
+def _desktop_novnc_asset_dir() -> Path:
+    """同梱 noVNC 資産のディレクトリを解決する (旧配置先も許容)。"""
+    for candidate in (
+        BASE_DIR / "vmmanager" / "novnc",
+        VMMANAGER_DIR / "novnc",
+        Path("/usr/share/novnc"),
+    ):
+        if (candidate / "vnc.html").is_file():
+            return candidate
+    return BASE_DIR / "vmmanager" / "novnc"
+
+
+def _desktop_novnc_config_dir(home: str) -> Path:
+    return Path(home) / ".config" / "ubuntuui-novnc"
+
+
+def _write_private_file(path: Path, data: bytes, username: str) -> None:
+    """0600 で書き込み、所有者をプライマリユーザーに戻す。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
+    _chown_user(str(path), username)
+
+
+def _ensure_desktop_novnc_password(username: str, home: str) -> tuple[str, bool]:
+    """VNC パスワード平文を用意して (平文, 再生成したか) を返す (同期処理)。
+
+    平文は同一オリジンのページ (noVNC) へフラグメント経由で渡すために 0600 で
+    保持する。方式ごとの保存形式 (TigerVNC の vncpasswd / KRfb の obscured /
+    GNOME の VNC パスワード) への変換は方式側で行う。
+    """
+    config_dir = _desktop_novnc_config_dir(home)
+    config_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(config_dir, 0o700)
+    _chown_user(str(config_dir), username)
+    plain_path = config_dir / "vnc-password"
+    password = ""
+    if plain_path.is_file():
+        password = plain_path.read_text(encoding="utf-8", errors="replace").strip()
+    regenerated = not password
+    if regenerated:
+        alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        password = "".join(secrets.choice(alphabet) for _ in range(16))
+        _write_private_file(plain_path, (password + "\n").encode(), username)
+    return password, regenerated
+
+
+def _read_desktop_novnc_password(home: str) -> str:
+    """保存済み VNC パスワード平文を読む (無ければ空文字列)。"""
+    plain_path = _desktop_novnc_config_dir(home) / "vnc-password"
+    try:
+        return plain_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _tiger_vnc_binary(wayland: bool) -> tuple[str | None, str]:
+    """TigerVNC の実画面配信サーバー (パス, 名前) を探す。"""
+    names = ("w0vncserver", "w0tigervncserver") if wayland else (
+        "x0vncserver", "x0tigervncserver")
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found, name
+        for prefix in ("/usr/bin", "/usr/sbin"):
+            candidate = f"{prefix}/{name}"
+            if os.path.isfile(candidate):
+                return candidate, name
+    return None, names[0]
+
+
+def _tiger_password_tool() -> str | None:
+    """vncpasswd (Debian では tigervncpasswd) のパスを返す。"""
+    for name in ("vncpasswd", "tigervncpasswd"):
+        found = shutil.which(name)
+        if found:
+            return found
+        for prefix in ("/usr/bin", "/usr/sbin"):
+            candidate = f"{prefix}/{name}"
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def _ensure_tiger_vncpasswd(password: str, password_regenerated: bool,
+                            username: str, home: str) -> str:
+    """TigerVNC 用の vncpasswd 形式ファイルを用意してパスを返す (同期処理)。"""
+    passwd_path = _desktop_novnc_config_dir(home) / "vncpasswd"
+    if not (password_regenerated or not passwd_path.is_file()
+            or passwd_path.stat().st_size == 0):
+        return str(passwd_path)
+    tool = _tiger_password_tool()
+    if not tool:
+        raise OSError("vncpasswd (tigervncpasswd) が見つかりません。"
+                      "tigervnc-tools を導入してください。")
+    proc = subprocess.run(
+        [tool, "-f"], input=(password + "\n").encode("utf-8"),
+        capture_output=True, timeout=10,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        detail = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise OSError(f"vncpasswd によるパスワードファイル生成に失敗しました: {detail}")
+    _write_private_file(passwd_path, proc.stdout, username)
+    return str(passwd_path)
+
+
+def _desktop_novnc_port_listening(port: int) -> bool:
+    """VNC ポートが待受しているか (接続してすぐ閉じる。認証は行わない)。"""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+async def _desktop_novnc_password_payload() -> dict:
+    """noVNC へ自動入力するための VNC パスワードを返す共通処理。
+
+    OpenCode パスワード表示と同様に ubuntu-UI (Tailscale 内 HTTPS) からのみ
+    アクセスできる前提。パスワード自体は URL には載せず、ページ側が
+    フラグメント (#password=...) 経由で noVNC に渡す。
+    """
+    _username, home, _shell = get_primary_user()
+    password = await asyncio.to_thread(_read_desktop_novnc_password, home)
+    if not password:
+        return {"success": False, "message": "VNCパスワードがまだありません。「noVNC同時表示」または「VNCで接続」を押して準備してください。"}
+    return {"success": True, "password": password}
+
+
+@app.get("/api/opencode-desktop/novnc-password")
+async def opencode_desktop_novnc_password():
+    """分割ページ (noVNC同時表示) 用の VNC パスワード取得エンドポイント。"""
+    return await _desktop_novnc_password_payload()
+
+
+@app.get("/api/remotedesktop/novnc-password")
+async def remotedesktop_novnc_password():
+    """「リモート操作」タブの「VNCで接続」カード用の VNC パスワード取得エンドポイント。
+
+    VNC サーバーとパスワードは OpenCode の noVNC同時表示と共用する。
+    """
+    return await _desktop_novnc_password_payload()
+
+
+# TigerVNC 1.16.2 の w0vncserver は restore token を UUID 形式でしか読めない
+# (uuid_parse に失敗すると "Invalid restore token, not a valid UUID string" で
+# 捨てる) が、xdg-desktop-portal 1.22 は 22 文字の base64url token を返す。
+# その結果、再起動のたびに restore が効かず画面共有の許可ダイアログが毎回出る。
+# 対策として、base64url token を UUID 形式に変換した別名キー (同じ restore_data)
+# を portal の PermissionStore にも複製し、~/.local/state/tigervnc/restoretoken
+# には UUID 形式の方を書く。portal は restore_token の文字列で検索するので、
+# UUID 形式でも保存済みの許可 (restore_data) が見つかり、ダイアログが出ない。
+# PermissionStore への接続はログインユーザーのセッションバスに対して行う
+# (ubuntu-UI は root で動作するため、そのままでは接続できない)。
+def _desktop_novnc_restore_token_uuid(token: str) -> str:
+    """base64url の restore token を TigerVNC が読める UUID 文字列へ変換する。"""
+    import base64
+    import binascii
+
+    token = token.strip()
+    if not token:
+        return token
+    try:
+        uuid.UUID(token)
+        return token
+    except ValueError:
+        pass
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        if len(raw) == 16:
+            return str(uuid.UUID(bytes=raw))
+    except (binascii.Error, ValueError):
+        pass
+    return token
+
+
+def _gdbus_session_call_as_user(username: str, uid: int, home: str,
+                                args: list[str]) -> "subprocess.CompletedProcess":
+    """ログインユーザーのセッションバスへ gdbus で接続する (同期処理)。
+
+    ubuntu-UI は root で動作するため、そのまま --session を叩いてもユーザー
+    セッションのバスには接続できない (PermissionStore へ届かず、restore token
+    の複製が静かに失敗して再起動後も毎回画面共有の許可ダイアログが出る)。
+    そのためプライマリユーザーとして実行し、DBUS_SESSION_BUS_ADDRESS /
+    XDG_RUNTIME_DIR / HOME をそのセッションのものにする。
+    """
+    runtime = f"/run/user/{uid}"
+    env_args = [
+        f"XDG_RUNTIME_DIR={runtime}",
+        f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
+        f"HOME={home}",
+    ]
+    cmd = ("env " + " ".join(shlex.quote(a) for a in env_args)
+           + " gdbus " + " ".join(shlex.quote(a) for a in args))
+    if IS_ROOT or os.getuid() != uid:
+        cmd = _as_user_cmd(username, cmd)
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
+
+
+def _desktop_novnc_clone_portal_perm(raw_token: str, uuid_token: str) -> bool:
+    """portal の PermissionStore に restore_token の別名キーを作る (同期処理)。
+
+    raw_token の権限と restore_data を uuid_token のキーへ複製する。
+    uuid_token のキーが既にある場合も raw_token 側の restore_data で上書きする
+    (ユーザーが再度許可して restore_data が新しくなったときのため)。
+    """
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return False
+
+    perm_dest = "org.freedesktop.impl.portal.PermissionStore"
+    perm_obj = "/org/freedesktop/impl/portal/PermissionStore"
+    perm_iface = "org.freedesktop.impl.portal.PermissionStore"
+
+    def _redact(text: str) -> str:
+        return text.replace(raw_token, "<token>").replace(uuid_token, "<token>")
+
+    # gdbus call の引数は各パラメーターを個別に渡す (introspection のシグネチャで
+    # 解釈される)。型シグネチャ "(sbsas)" 等を最初の引数として渡すと、それ自体が
+    # 第1パラメーターとして解釈されて型不一致で失敗するため、渡さないこと。
+    def call(method: str, *args: str) -> bool:
+        r = _gdbus_session_call_as_user(username, uid, home, [
+            "call", "--session", "--dest", perm_dest,
+            "--object-path", perm_obj, "--method", f"{perm_iface}.{method}",
+            *args])
+        if r.returncode != 0:
+            detail = (r.stderr or r.stdout or "").strip().splitlines()
+            logging.warning(
+                "noVNC restore token: PermissionStore %s に失敗しました (rc=%s): %s",
+                method, r.returncode,
+                _redact(detail[0])[:200] if detail else "(no output)")
+            return False
+        return True
+
+    try:
+        look = _gdbus_session_call_as_user(username, uid, home, [
+            "call", "--session", "--dest", perm_dest,
+            "--object-path", perm_obj,
+            "--method", f"{perm_iface}.Lookup", "remote-desktop", raw_token])
+        if look.returncode != 0:
+            detail = (look.stderr or look.stdout or "").strip().splitlines()
+            logging.warning(
+                "noVNC restore token: PermissionStore Lookup に失敗しました (rc=%s): %s",
+                look.returncode,
+                _redact(detail[0])[:200] if detail else "(no output)")
+            return False
+        out = look.stdout.strip()
+        sep = out.find(", <(")
+        if sep < 0:
+            return False
+        m = re.search(r"^\('([^']*)', uint32 (\d+), <\[(.*)\]>\)>\)$",
+                      out[sep + 3:], re.S)
+        if not m:
+            return False
+        payload = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", m.group(3)))
+        # Lookup の permission はアプリ '': ['yes'] のみ (w0vncserver は非サンド
+        # ボックスなので app_id は空文字列)。
+        if not call("SetPermission", "remote-desktop", "true",
+                    uuid_token, "''", "['yes']"):
+            return False
+        # variant ("v") 型の引数は "<(... )>" 形式で渡す必要があり、内側の
+        # ay (byte 配列) は "[byte 0x.., ...]" と [...] で囲む (末尾カンマなし)。
+        gv = f"<('{m.group(1)}', uint32 {m.group(2)}, <[" + ", ".join(
+            f"byte 0x{b:02x}" for b in payload) + "]>)>"
+        return call("SetValue", "remote-desktop", "true", uuid_token, gv)
+    except Exception as e:
+        logging.warning(
+            "noVNC restore token: PermissionStore への複製で例外が発生しました: %s",
+            _redact(str(e))[:200])
+        return False
+
+
+def _sync_desktop_novnc_restore_token(home: str) -> str | None:
+    """~/.local/state/tigervnc/restoretoken を UUID 形式へ揃える (同期処理)。
+
+    - ファイルが base64url 形式なら、portal の PermissionStore に UUID 形式の
+      別名キー (同じ restore_data) を複製し、ファイルを UUID 形式へ書き換える。
+    - 既に UUID 形式なら何もしない。
+    """
+    token_path = Path(home) / ".local" / "state" / "tigervnc" / "restoretoken"
+    try:
+        raw = token_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    uuid_token = _desktop_novnc_restore_token_uuid(raw)
+    if uuid_token == raw:
+        return None
+    if not _desktop_novnc_clone_portal_perm(raw, uuid_token):
+        logging.warning(
+            "noVNC restore token: PermissionStore への別名キー複製に失敗したため"
+            "変換を中止しました (次回接続時に画面共有の許可ダイアログが表示される場合があります)")
+        return None
+    try:
+        token_path.write_text(uuid_token + "\n", encoding="utf-8")
+        os.chmod(token_path, 0o600)
+        _chown_user(str(token_path), get_primary_user()[0])
+    except OSError:
+        return None
+    return uuid_token
+
+
+def _grd_vnc_supported(username: str, home: str, uid: int) -> bool:
+    """gnome-remote-desktop が VNC 対応ビルドか (grdctl に vnc があるか)。"""
+    if not shutil.which("grdctl"):
+        return False
+    try:
+        r = subprocess.run(
+            _gnome_user_cmd(username, home, uid, "grdctl --help"),
+            shell=True, capture_output=True, text=True, timeout=10,
+        )
+        return "set-password" in (r.stdout or "") and "vnc" in (r.stdout or "").lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _krfb_obscure(text: str) -> str:
+    """KRfb が設定ファイルにパスワードを書くときの難読化 (KStringHandler::obscure)。
+
+    復号 (読む側) も同じ関数を通すため、暗号化と復号は同一変換になる。
+    """
+    return "".join(ch if ord(ch) <= 0x21 else chr(0x1001F - ord(ch)) for ch in text)
+
+
+def _write_krfb_config(username: str, home: str, password: str, port: int) -> Path:
+    """KRfb の unattended 設定 (~/.config/krfbrc) を書く (同期処理)。
+
+    - noWallet: KWallet を使わず設定ファイルに難読化パスワードを保存する
+    - allowUnattendedAccess: パスワード一致で確認なし接続を許可する
+    - allowDesktopControl: 起動時に自動で共有を開始する (MainWindow が参照)
+    - preferredFrameBufferPlugin=pw: Wayland では PipeWire (portal) を使う
+    - 本人以外の既存設定は保持する。
+    """
+    config_path = Path(home) / ".config" / "krfbrc"
+    obscure = _krfb_obscure(password)
+    wanted: dict[str, dict[str, str]] = {
+        "MainWindow": {"startMinimized": "true"},
+        "TCP": {
+            "useDefaultPort": "false",
+            "port": str(port),
+            "listenIPv6": "false",
+            "publishService": "false",
+        },
+        "Security": {
+            "noWallet": "true",
+            "allowUnattendedAccess": "true",
+            "allowDesktopControl": "true",
+            "unattendedPassword": obscure,
+            "desktopPassword": obscure,
+        },
+        "FrameBuffer": {"preferredFrameBufferPlugin": "pw"},
+    }
+    try:
+        text = config_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    blocks = _split_kconfig_blocks(text)
+    for section, entries in wanted.items():
+        block = next((lines for name, lines in blocks if name == section), None)
+        if block is None:
+            block = [f"[{section}]"]
+            blocks.append((section, block))
+        for key, value in entries.items():
+            line = f"{key}={value}"
+            replaced = False
+            for idx, raw in enumerate(block):
+                if "=" in raw and raw.partition("=")[0].strip().lower() == key.lower():
+                    block[idx] = line
+                    replaced = True
+                    break
+            if not replaced:
+                block.append(line)
+    new_text = _join_kconfig_blocks(blocks)
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_private_file(config_path, new_text.encode("utf-8"), username)
+    return config_path
+
+
+def _krfb_first_time(home: str) -> bool:
+    """KRfb が portal の restore token をまだ持っていないか (初回許可が必要か)。"""
+    for candidate in (
+        Path(home) / ".local" / "state" / "krfbrc",
+        Path(home) / ".config" / "krfbrc",
+    ):
+        try:
+            if "RestoreToken" in candidate.read_text(encoding="utf-8", errors="replace"):
+                return False
+        except OSError:
+            continue
+    return True
+
+
+_APT_UPDATE_DONE = False
+
+
+async def _apt_install_desktop_novnc(packages: list[str]) -> dict:
+    """apt で VNC サーバー用パッケージを導入する (初回のみ呼ばれる)。"""
+    global _APT_UPDATE_DONE
+    if not _APT_UPDATE_DONE:
+        await run_cmd(_sudo("apt-get update"), timeout=300)
+        _APT_UPDATE_DONE = True
+    return await run_cmd(
+        _sudo("apt-get install -y --no-install-recommends " + " ".join(packages)),
+        timeout=900, stdin_data="",
+    )
+
+
+def _desktop_novnc_session_prefix(username: str, home: str, uid: int,
+                                  session_env: dict[str, str]) -> tuple[str, str]:
+    """ユーザーセッションで systemd-run するための env 前置詞とコマンド装飾を返す。"""
+    env_args = [f"HOME={home}"] + [
+        f"{key}={value}" for key, value in sorted(session_env.items())
+    ]
+    env_prefix = " ".join(shlex.quote(arg) for arg in env_args)
+    return env_prefix, env_args
+
+
+async def _wait_desktop_novnc_port() -> bool:
+    for _ in range(20):
+        if await asyncio.to_thread(
+                _desktop_novnc_port_listening, DESKTOP_NOVNC_VNC_PORT):
+            return True
+        await asyncio.sleep(0.5)
+    return False
+
+
+async def _setup_tiger_desktop_novnc(username: str, home: str, uid: int,
+                                     session_env: dict[str, str], is_wayland: bool,
+                                     password: str, password_regenerated: bool,
+                                     binary: str, binary_name: str) -> dict:
+    """TigerVNC (w0vncserver / x0vncserver) をユーザーサービスとして起動する。"""
+    try:
+        passwd_path = await asyncio.to_thread(
+            _ensure_tiger_vncpasswd, password, password_regenerated, username, home)
+    except OSError as e:
+        return {"success": False, "message": f"VNCパスワードの準備に失敗しました: {e}"}
+    is_w0 = binary_name.startswith("w0")
+
+    # TigerVNC と portal の restore token 形式の不一致対策 (w0 のみ)。
+    # 既存の base64url token を UUID 形式の別名キーへ複製してから起動する
+    # (次回の接続で承認ダイアログが出ないようにする)。
+    synced_token: str | None = None
+    if is_wayland and is_w0:
+        try:
+            synced_token = await asyncio.to_thread(
+                _sync_desktop_novnc_restore_token, home)
+        except Exception:
+            logging.exception("noVNC restore token sync failed")
+
+    env_prefix, env_args = _desktop_novnc_session_prefix(
+        username, home, uid, session_env)
+
+    def _user_unit_cmd(action: str) -> str:
+        return _as_user_cmd(
+            username, f"env {env_prefix} systemctl --user {action}")
+
+    active = await run_cmd(
+        _user_unit_cmd(f"is-active {DESKTOP_NOVNC_TIGER_UNIT} 2>/dev/null"), timeout=15)
+    # 稼働中でも restore token を UUID 形式へ変換した場合は再起動する
+    # (起動中の w0vncserver は起動時/接続開始時に読み込んだ旧形式の token を
+    # 持ち続けるため、再起動しないと変換が効かず許可ダイアログが再び出る)。
+    is_active = active["stdout"].strip() == "active"
+    if synced_token and is_active:
+        logging.info("noVNC restore token を変換したため VNC サーバーを再起動します")
+    if not is_active or synced_token:
+        await run_cmd(
+            _user_unit_cmd(f"stop {DESKTOP_NOVNC_TIGER_UNIT} 2>/dev/null; true"),
+            timeout=20)
+        await run_cmd(
+            _user_unit_cmd(f"reset-failed {DESKTOP_NOVNC_TIGER_UNIT} 2>/dev/null; true"),
+            timeout=20)
+        args = [
+            binary,
+            "-localhost", "1",
+            "-rfbport", str(DESKTOP_NOVNC_VNC_PORT),
+            "-rfbauth", passwd_path,
+            "-SecurityTypes", "VncAuth",
+            "-desktop", "ubuntu-ui-desktop",
+        ]
+        if is_w0:
+            # 画面共有ダイアログの許可を記憶させ、2回目以降は自動接続にする
+            args += ["-RememberDisplayChoice", "Always"]
+        setenv_args = " ".join(
+            shlex.quote(f"--setenv={arg}") for arg in env_args)
+        cmdline = " ".join(shlex.quote(arg) for arg in args)
+        # systemd-run 自体がユーザーセッションバスに接続するため env_prefix を付ける
+        # (ユニットへ渡す環境は --setenv でも指定する)。
+        start_cmd = (
+            f"env {env_prefix} systemd-run --user "
+            f"--unit={DESKTOP_NOVNC_TIGER_UNIT} --collect "
+            f"--property=Restart=on-failure --property=RestartSec=3 "
+            f"{setenv_args} {cmdline}"
+        )
+        r = await run_cmd(_as_user_cmd(username, start_cmd), timeout=30,
+                          extra_env={"HOME": home})
+        if r["returncode"] != 0:
+            detail = ((r["stderr"] or r["stdout"] or "").strip())[-300:]
+            return {"success": False,
+                    "message": f"{binary_name} の起動に失敗しました。"
+                               + (f" ({detail})" if detail else "")}
+
+    if not await _wait_desktop_novnc_port():
+        return {"success": False,
+                "message": f"{binary_name} が起動しませんでした。"
+                           f"`journalctl --user -u {DESKTOP_NOVNC_TIGER_UNIT}` でログを確認してください。"}
+
+    token_path = Path(home) / ".local" / "state" / "tigervnc" / "restoretoken"
+    first_time = bool(is_w0 and not token_path.is_file())
+    message = "VNC (noVNC) の準備ができました。"
+    if first_time:
+        message += (" 初回接続時は、このPCの画面に画面共有の許可ダイアログが"
+                    "表示されます。実機または SelfRDP で許可してください"
+                    "（一度許可すれば記憶され、次回以降はダイアログなしで接続できます）。")
+    return {"success": True, "message": message, "first_time": first_time,
+            "server": binary_name, "port": DESKTOP_NOVNC_VNC_PORT}
+
+
+async def _setup_grd_desktop_novnc(username: str, home: str, uid: int,
+                                   password: str) -> dict:
+    """GNOME リモートデスクトップの VNC バックエンドを設定して起動する。
+
+    grdctl vnc 対応ビルドのみ。パスワード認証を設定するため、Portal の
+    画面共有許可ダイアログ (初回認証) 自体が出ず、再起動後も同様に接続できる。
+    VNC パスワードは 8 文字までしか持てないため、先頭 8 文字を使う
+    (VNC プロトコル自体が先頭 8 バイトしか使わない)。
+    """
+    pw8 = password[:8]
+
+    def _grd_cmd(args: str) -> str:
+        return _gnome_user_cmd(username, home, uid, f"grdctl vnc {args}")
+
+    for args in (
+        f"set-port {DESKTOP_NOVNC_VNC_PORT}",
+        "set-auth-method password",
+        "disable-view-only",
+        # 対話プロンプトは tty 前提で自動化しにくいため引数形式を使う
+        # (grdctl はパスワードをログに出さない。値はエラー詳細にも含めない)。
+        f"set-password {shlex.quote(pw8)}",
+        "enable",
+    ):
+        r = await run_cmd(_grd_cmd(args), timeout=30)
+        if r["returncode"] != 0:
+            detail = ((r["stderr"] or r["stdout"] or "").strip())[-300:]
+            detail = detail.replace(pw8, "<password>")
+            return {"success": False,
+                    "message": "GNOME リモートデスクトップの VNC の設定に失敗しました。"
+                               + (f" ({detail})" if detail else "")}
+    r = await run_cmd(
+        _gnome_user_cmd(username, home, uid,
+                        f"systemctl --user enable --now {DESKTOP_NOVNC_GRD_UNIT}"),
+        timeout=30)
+    if r["returncode"] != 0:
+        detail = ((r["stderr"] or r["stdout"] or "").strip())[-300:]
+        return {"success": False,
+                "message": f"{DESKTOP_NOVNC_GRD_UNIT} の起動に失敗しました。"
+                           + (f" ({detail})" if detail else "")}
+    if not await _wait_desktop_novnc_port():
+        return {"success": False,
+                "message": "GNOME リモートデスクトップの VNC が起動しませんでした。"
+                           f"`journalctl --user -u {DESKTOP_NOVNC_GRD_UNIT}` でログを確認してください。"}
+    return {"success": True,
+            "message": ("VNC (noVNC) の準備ができました (GNOME リモートデスクトップ)。"
+                        "パスワード認証のみで、画面共有の許可ダイアログは出ません。"),
+            "first_time": False, "server": "gnome-remote-desktop",
+            "port": DESKTOP_NOVNC_VNC_PORT}
+
+
+async def _setup_krfb_desktop_novnc(username: str, home: str, uid: int,
+                                    session_env: dict[str, str],
+                                    password: str) -> dict:
+    """KRfb (portal + PipeWire) をユーザーサービスとして起動する。
+
+    KRfb は RemoteDesktop ポータルに persist_mode=2 と restore token を渡すため、
+    初回に画面共有を許可すれば、その後の起動 (PC 再起動後含む) ではダイアログなしで
+    接続できる。unattended パスワードにより接続ごとの確認も出ない。
+    """
+    try:
+        await asyncio.to_thread(_write_krfb_config, username, home, password,
+                                DESKTOP_NOVNC_VNC_PORT)
+    except OSError as e:
+        return {"success": False, "message": f"KRfb 設定の準備に失敗しました: {e}"}
+    binary = shutil.which("krfb") or "/usr/bin/krfb"
+    # Qt の Wayland プラットフォームプラグイン (qt6-wayland) が無いと
+    # XWayland 経由の xcb にフォールバックして画面を取得できないため、
+    # 無い場合は導入する (krfb 本体の依存には含まれていない)。
+    # libqwayland.so 自体は libqt6waylandclient6 にも含まれるため、
+    # シェル統合プラグイン (libxdg-shell.so) の有無で判定する。
+    def _qt_wayland_ready() -> bool:
+        return bool(
+            glob.glob("/usr/lib/*/qt6/plugins/platforms/libqwayland.so")
+            and glob.glob("/usr/lib/*/qt6/plugins/wayland-shell-integration/libxdg-shell.so"))
+
+    if not _qt_wayland_ready():
+        r = await _apt_install_desktop_novnc(["qt6-wayland"])
+        if not _qt_wayland_ready():
+            detail = ((r["stderr"] or r["stdout"] or "").strip())[-300:]
+            return {"success": False,
+                    "message": "qt6-wayland の導入に失敗しました。"
+                               + (f" ({detail})" if detail else "")}
+    env_prefix, env_args = _desktop_novnc_session_prefix(
+        username, home, uid, session_env)
+    # XWayland の DISPLAY が環境にあっても Wayland プラットフォームを強制する
+    env_args.append("QT_QPA_PLATFORM=wayland")
+    env_prefix = " ".join(shlex.quote(arg) for arg in env_args)
+
+    def _user_unit_cmd(action: str) -> str:
+        return _as_user_cmd(
+            username, f"env {env_prefix} systemctl --user {action}")
+
+    async def _krfb_unit_active() -> bool:
+        r = await run_cmd(
+            _user_unit_cmd(f"is-active {DESKTOP_NOVNC_KRFB_UNIT} 2>/dev/null"),
+            timeout=15)
+        return r["stdout"].strip() == "active"
+
+    async def _start_krfb_unit() -> dict | None:
+        await run_cmd(
+            _user_unit_cmd(f"stop {DESKTOP_NOVNC_KRFB_UNIT} 2>/dev/null; true"),
+            timeout=20)
+        await run_cmd(
+            _user_unit_cmd(f"reset-failed {DESKTOP_NOVNC_KRFB_UNIT} 2>/dev/null; true"),
+            timeout=20)
+        setenv_args = " ".join(
+            shlex.quote(f"--setenv={arg}") for arg in env_args)
+        start_cmd = (
+            f"env {env_prefix} systemd-run --user "
+            f"--unit={DESKTOP_NOVNC_KRFB_UNIT} --collect "
+            f"--property=Restart=on-failure --property=RestartSec=3 "
+            f"{setenv_args} {shlex.quote(binary)} --nodialog"
+        )
+        r = await run_cmd(_as_user_cmd(username, start_cmd), timeout=30,
+                          extra_env={"HOME": home})
+        if r["returncode"] != 0:
+            detail = ((r["stderr"] or r["stdout"] or "").strip())[-300:]
+            return {"success": False,
+                    "message": "krfb の起動に失敗しました。"
+                               + (f" ({detail})" if detail else "")}
+        return None
+
+    if not await _krfb_unit_active():
+        failure = await _start_krfb_unit()
+        if failure:
+            return failure
+
+    # KRfb は portal のセッションが始まる (初回は許可ダイアログで承認される) まで
+    # ポートを開けないため、待受できなくても即失敗とはしない。
+    # ロック中などに失敗した前回の残骸を掴まないよう、1回だけ再起動して再判定する。
+    if not await _wait_desktop_novnc_port():
+        failure = await _start_krfb_unit()
+        if failure:
+            return failure
+        await _wait_desktop_novnc_port()
+
+    first_time = _krfb_first_time(home)
+    if not await asyncio.to_thread(
+            _desktop_novnc_port_listening, DESKTOP_NOVNC_VNC_PORT):
+        if first_time and await _krfb_unit_active():
+            # 初回の画面共有許可待ち。プロセスはダイアログ承認を待ち続けているため、
+            # 失敗扱いにはせず、表示側の自動再接続でそのまま繋がるようにする。
+            return {"success": True,
+                    "message": ("VNC サーバーの起動が画面共有の許可待ちです。"
+                                "このPCの画面に表示される許可ダイアログで許可してください"
+                                "（許可後、自動で接続可能になります。"
+                                "一度許可すれば記憶され、次回以降はダイアログなしで接続できます）。"),
+                    "first_time": True, "server": "krfb",
+                    "port": DESKTOP_NOVNC_VNC_PORT}
+        return {"success": False,
+                "message": "krfb が起動しませんでした。"
+                           "画面がロックされている場合はロックを解除してから再度お試しください。 "
+                           f"`journalctl --user -u {DESKTOP_NOVNC_KRFB_UNIT}` でログを確認してください。"}
+    message = "VNC (noVNC) の準備ができました。"
+    if first_time:
+        message += (" 初回接続時は、このPCの画面に画面共有の許可ダイアログが"
+                    "表示されます。実機または SelfRDP で許可してください"
+                    "（一度許可すれば記憶され、次回以降はダイアログなしで接続できます）。")
+    return {"success": True, "message": message, "first_time": first_time,
+            "server": "krfb", "port": DESKTOP_NOVNC_VNC_PORT}
+
+
+DESKTOP_NOVNC_PORTAL_UNIT = "ubuntuui-portalvnc.service"
+PORTALVNC_DEPS_PACKAGES = (
+    "python3-gi", "gir1.2-gstreamer-1.0",
+    "gstreamer1.0-pipewire", "gstreamer1.0-plugins-base",
+)
+
+
+def _portalvnc_deps_ready(username: str, home: str) -> bool:
+    """同梱ポータルブリッジ (portalvnc.py) の実行に必要なものが揃っているか。
+
+    システムの python3 で gi/GStreamer を読み、pipewiresrc 等の要素が
+    見つかるかを確認する (同期処理)。チェック自体がユーザーのホームに
+    GStreamer レジストリキャッシュを書くため、プライマリユーザーとして実行する。
+    """
+    script = (
+        "import gi\n"
+        "gi.require_version('Gst', '1.0')\n"
+        "gi.require_version('Gio', '2.0')\n"
+        "from gi.repository import Gst\n"
+        "Gst.init(None)\n"
+        "names = ('pipewiresrc', 'appsink', 'videoconvert', 'videoscale')\n"
+        "print(all(Gst.ElementFactory.find(n) is not None for n in names))\n"
+    )
+    python_bin = shutil.which("python3") or "/usr/bin/python3"
+    if not (BASE_DIR / "portalvnc.py").is_file():
+        return False
+    cmd = _as_user_cmd(
+        username,
+        f"env HOME={shlex.quote(home)} {shlex.quote(python_bin)} -c {shlex.quote(script)}")
+    try:
+        r = subprocess.run(
+            cmd, shell=True, capture_output=True, text=True, timeout=20,
+        )
+        return r.returncode == 0 and (r.stdout or "").strip() == "True"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+async def _setup_portalvnc_desktop_novnc(username: str, home: str, uid: int,
+                                         session_env: dict[str, str]) -> dict:
+    """同梱ポータルブリッジ (portalvnc.py) をユーザーサービスとして起動する。
+
+    XDG ポータル (ScreenCast+RemoteDesktop) で実画面を取得し RFB で配信する。
+    TigerVNC w0vncserver が Debian/Ubuntu パッケージに無い環境でも動作する。
+    persist_mode + restore token で初回許可後はダイアログなしで接続できる。
+    ブリッジはポータルセッション確立 (初回は承認) 後に待受を開始するため、
+    初回は「許可待ち」を成功として返す (表示側の自動再接続でそのまま繋がる)。
+    """
+    bridge_path = BASE_DIR / "portalvnc.py"
+    if not bridge_path.is_file():
+        return {"success": False,
+                "message": f"ポータルブリッジ ({bridge_path}) が見つかりません。"}
+    config_dir = _desktop_novnc_config_dir(home)
+    token_path = config_dir / "portal-restore-token"
+    try:
+        first_time = not token_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        first_time = True
+    python_bin = shutil.which("python3") or "/usr/bin/python3"
+    password_path = str(_desktop_novnc_config_dir(home) / "vnc-password")
+
+    env_prefix, env_args = _desktop_novnc_session_prefix(
+        username, home, uid, session_env)
+
+    def _user_unit_cmd(action: str) -> str:
+        return _as_user_cmd(
+            username, f"env {env_prefix} systemctl --user {action}")
+
+    async def _unit_active() -> bool:
+        r = await run_cmd(
+            _user_unit_cmd(f"is-active {DESKTOP_NOVNC_PORTAL_UNIT} 2>/dev/null"),
+            timeout=15)
+        return r["stdout"].strip() == "active"
+
+    async def _start_unit() -> dict | None:
+        await run_cmd(
+            _user_unit_cmd(f"stop {DESKTOP_NOVNC_PORTAL_UNIT} 2>/dev/null; true"),
+            timeout=20)
+        await run_cmd(
+            _user_unit_cmd(f"reset-failed {DESKTOP_NOVNC_PORTAL_UNIT} 2>/dev/null; true"),
+            timeout=20)
+        setenv_args = " ".join(
+            shlex.quote(f"--setenv={arg}") for arg in env_args)
+        cmdline = " ".join(shlex.quote(arg) for arg in [
+            python_bin, str(bridge_path),
+            "--port", str(DESKTOP_NOVNC_VNC_PORT),
+            "--password-file", password_path,
+            "--restore-token-file", str(token_path),
+            "--desktop-name", "ubuntu-ui-desktop",
+        ])
+        start_cmd = (
+            f"env {env_prefix} systemd-run --user "
+            f"--unit={DESKTOP_NOVNC_PORTAL_UNIT} --collect "
+            f"--property=Restart=on-failure --property=RestartSec=3 "
+            f"--property=StartLimitIntervalSec=0 "
+            f"{setenv_args} {cmdline}"
+        )
+        r = await run_cmd(_as_user_cmd(username, start_cmd), timeout=30,
+                          extra_env={"HOME": home})
+        if r["returncode"] != 0:
+            detail = ((r["stderr"] or r["stdout"] or "").strip())[-300:]
+            return {"success": False,
+                    "message": "ポータルブリッジの起動に失敗しました。"
+                               + (f" ({detail})" if detail else "")}
+        return None
+
+    if not await _unit_active():
+        failure = await _start_unit()
+        if failure:
+            return failure
+
+    # ブリッジは承認 (初回) とフレーム受信が揃うまでポートを開けないため、
+    # 1回だけ再起動して再判定する (ロック解除直後などの回復用)。
+    if not await _wait_desktop_novnc_port():
+        failure = await _start_unit()
+        if failure:
+            return failure
+        await _wait_desktop_novnc_port()
+
+    if not await asyncio.to_thread(
+            _desktop_novnc_port_listening, DESKTOP_NOVNC_VNC_PORT):
+        if first_time and await _unit_active():
+            return {"success": True,
+                    "message": ("VNC サーバーの起動が画面共有の許可待ちです。"
+                                "このPCの画面に表示される許可ダイアログで許可してください"
+                                "（許可後、自動で接続可能になります。"
+                                "一度許可すれば記憶され、次回以降はダイアログなしで接続できます）。"),
+                    "first_time": True, "server": "portalvnc",
+                    "port": DESKTOP_NOVNC_VNC_PORT}
+        return {"success": False,
+                "message": "ポータルブリッジが起動しませんでした。"
+                           "画面がロックされている場合はロックを解除してから再度お試しください。 "
+                           f"`journalctl --user -u {DESKTOP_NOVNC_PORTAL_UNIT}` でログを確認してください。"}
+
+    message = "VNC (noVNC) の準備ができました。"
+    if first_time:
+        message += (" 初回接続時は、このPCの画面に画面共有の許可ダイアログが"
+                    "表示されます。実機または SelfRDP で許可してください"
+                    "（一度許可すれば記憶され、次回以降はダイアログなしで接続できます）。")
+    return {"success": True, "message": message, "first_time": first_time,
+            "server": "portalvnc", "port": DESKTOP_NOVNC_VNC_PORT}
+
+
+async def _setup_desktop_novnc() -> dict:
+    """デスクトップセッションの VNC サーバーを自動選択して準備を整える共通処理。
+
+    OpenCode の「noVNC同時表示」と「リモート操作」タブの「VNCで接続」で
+    同じ VNC サーバー (127.0.0.1:5910) を共用する。方式はセッションと
+    導入済みバイナリから自動選択し、無い場合は apt で導入する (冪等)。
+    """
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        return {"success": False, "message": f"ユーザー {username} が見つかりません。"}
+    if username == "root" or uid < 1000:
+        return {"success": False,
+                "message": "ログインユーザーを特定できませんでした。"
+                           "root ではデスクトップの VNC サーバーを起動しないため中止します。"}
+    session_env = _detect_desktop_session(uid)
+    if not session_env:
+        return {"success": False,
+                "message": "デスクトップセッションが見つかりませんでした。"
+                           "このPCにログイン中のデスクトップがないと画面を配信できません。"
+                           "デスクトップにログインしてから再度お試しください。"}
+    is_wayland = bool(session_env.get("WAYLAND_DISPLAY"))
+    if not is_wayland and not session_env.get("DISPLAY"):
+        return {"success": False,
+                "message": "画面を取得できるセッション (Wayland / X11) が見つかりませんでした。"}
+    session_type = "wayland" if is_wayland else "x11"
+
+    try:
+        password, password_regenerated = await asyncio.to_thread(
+            _ensure_desktop_novnc_password, username, home)
+    except OSError as e:
+        return {"success": False, "message": f"VNCパスワードの準備に失敗しました: {e}"}
+
+    # 既に VNC サーバーが待受している場合はそのまま再利用する
+    if await asyncio.to_thread(_desktop_novnc_port_listening, DESKTOP_NOVNC_VNC_PORT):
+        return {"success": True, "message": "VNC (noVNC) の準備ができました。",
+                "session_type": session_type, "first_time": False,
+                "port": DESKTOP_NOVNC_VNC_PORT}
+
+    tiger_binary, tiger_name = _tiger_vnc_binary(is_wayland)
+    grd_supported = False
+    if is_wayland and not tiger_binary:
+        grd_supported = await asyncio.to_thread(
+            _grd_vnc_supported, username, home, uid)
+    krfb_binary = shutil.which("krfb") or (
+        "/usr/bin/krfb" if os.path.isfile("/usr/bin/krfb") else None)
+
+    if is_wayland:
+        portal_ready = False
+        if not tiger_binary and not grd_supported:
+            portal_ready = await asyncio.to_thread(_portalvnc_deps_ready, username, home)
+        if not tiger_binary and not grd_supported and not portal_ready \
+                and not krfb_binary:
+            # Debian/Ubuntu では w0vncserver が同梱されていないため、
+            # 導入しても w0 は得られない場合がある。その場合は同梱の
+            # ポータルブリッジ (依存パッケージを導入) へ進み、それも無理なら KRfb。
+            r = await _apt_install_desktop_novnc(
+                ["tigervnc-scraping-server", "tigervnc-tools"])
+            tiger_binary, tiger_name = _tiger_vnc_binary(True)
+            if not tiger_binary and not grd_supported:
+                grd_supported = await asyncio.to_thread(
+                    _grd_vnc_supported, username, home, uid)
+            if not tiger_binary and not grd_supported:
+                portal_ready = await asyncio.to_thread(_portalvnc_deps_ready, username, home)
+                if not portal_ready:
+                    await _apt_install_desktop_novnc(list(PORTALVNC_DEPS_PACKAGES))
+                    portal_ready = await asyncio.to_thread(
+                        _portalvnc_deps_ready, username, home)
+            krfb_binary = shutil.which("krfb") or (
+                "/usr/bin/krfb" if os.path.isfile("/usr/bin/krfb") else None)
+            if not tiger_binary and not grd_supported and not portal_ready \
+                    and not krfb_binary:
+                r2 = await _apt_install_desktop_novnc(["krfb", "qt6-wayland"])
+                krfb_binary = shutil.which("krfb") or (
+                    "/usr/bin/krfb" if os.path.isfile("/usr/bin/krfb") else None)
+                if not krfb_binary:
+                    detail = ((r2["stderr"] or r2["stdout"] or "").strip())[-300:]
+                    return {"success": False,
+                            "message": "VNC サーバーの導入に失敗しました。"
+                                       "tigervnc-scraping-server / ポータルブリッジ依存 / krfb を導入できませんでした。"
+                                       + (f" ({detail})" if detail else "")}
+        if tiger_binary:
+            result = await _setup_tiger_desktop_novnc(
+                username, home, uid, session_env, True,
+                password, password_regenerated, tiger_binary, tiger_name)
+        elif grd_supported:
+            result = await _setup_grd_desktop_novnc(username, home, uid, password)
+        elif portal_ready:
+            result = await _setup_portalvnc_desktop_novnc(
+                username, home, uid, session_env)
+        else:
+            result = await _setup_krfb_desktop_novnc(
+                username, home, uid, session_env, password)
+    else:
+        if not tiger_binary:
+            r = await _apt_install_desktop_novnc(
+                ["tigervnc-scraping-server", "tigervnc-tools"])
+            tiger_binary, tiger_name = _tiger_vnc_binary(False)
+            if not tiger_binary:
+                detail = ((r["stderr"] or r["stdout"] or "").strip())[-300:]
+                return {"success": False,
+                        "message": "TigerVNC (x0vncserver) の導入に失敗しました。"
+                                   + (f" ({detail})" if detail else "")}
+        result = await _setup_tiger_desktop_novnc(
+            username, home, uid, session_env, False,
+            password, password_regenerated, tiger_binary, tiger_name)
+
+    result.setdefault("session_type", session_type)
+    result.setdefault("port", DESKTOP_NOVNC_VNC_PORT)
+    return result
+
+
+@app.post("/api/opencode-desktop/novnc-setup")
+async def opencode_desktop_novnc_setup():
+    """OpenCode の noVNC同時表示用に VNC サーバーの準備を整える。"""
+    return await _setup_desktop_novnc()
+
+
+@app.post("/api/remotedesktop/novnc-setup")
+async def remotedesktop_novnc_setup():
+    """「リモート操作」タブの「VNCで接続」用に VNC サーバーの準備を整える。
+
+    VNC サーバーの自動選択・導入 (初回のみ)・VNC パスワードの自動生成・
+    ユーザーサービス起動は OpenCode の noVNC同時表示と同一処理を共用する。
+    RDP サーバーの設定は不要で、稼働中の VNC サーバーがあれば再利用される。
+    """
+    return await _setup_desktop_novnc()
+
+
+@app.get("/api/remotedesktop/novnc/status")
+async def remotedesktop_novnc_status():
+    """「VNCで接続」カードのバッジ用に VNC サーバーの状態を返す。"""
+    username, home, _shell = get_primary_user()
+    try:
+        uid = pwd.getpwnam(username).pw_uid
+    except KeyError:
+        uid = -1
+    tiger_binary, _name = _tiger_vnc_binary(True)
+    if not tiger_binary:
+        tiger_binary, _name = _tiger_vnc_binary(False)
+    krfb_binary = shutil.which("krfb") or (
+        "/usr/bin/krfb" if os.path.isfile("/usr/bin/krfb") else None)
+    grd_supported = False
+    portal_ready = False
+    if uid >= 1000:
+        grd_supported = await asyncio.to_thread(
+            _grd_vnc_supported, username, home, uid)
+        if not tiger_binary and not grd_supported:
+            portal_ready = await asyncio.to_thread(_portalvnc_deps_ready, username, home)
+    installed = bool(tiger_binary or krfb_binary or grd_supported or portal_ready)
+    active = await asyncio.to_thread(
+        _desktop_novnc_port_listening, DESKTOP_NOVNC_VNC_PORT)
+    return {"installed": installed, "active": active,
+            "port": DESKTOP_NOVNC_VNC_PORT}
+
+
+@app.websocket(OPENCODE_NOVNC_PREFIX + "/websockify")
+async def opencode_novnc_websockify(websocket: WebSocket):
+    """noVNC の WebSocket をローカル VNC (127.0.0.1:5910) の TCP へ中継する。
+
+    websockify プロセスは立てず、ubuntu-UI が同一オリジンで中継する
+    (VM Manager の websockify 中継と同じ方式。サブプロトコルも揃える)。
+    """
+    offered = [
+        p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",")
+    ]
+    subprotocol = "binary" if "binary" in offered else None
+    await websocket.accept(subprotocol=subprotocol)
+    writer = None
+    try:
+        reader, writer = await asyncio.open_connection(
+            "127.0.0.1", DESKTOP_NOVNC_VNC_PORT)
+
+        async def ws_to_tcp():
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                data = message.get("bytes")
+                if data is not None:
+                    writer.write(data)
+                    await writer.drain()
+                elif message.get("text") is not None:
+                    writer.write(message["text"].encode("utf-8"))
+                    await writer.drain()
+
+        async def tcp_to_ws():
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                await websocket.send_bytes(data)
+
+        tasks = [asyncio.create_task(ws_to_tcp()),
+                 asyncio.create_task(tcp_to_ws())]
+        _done, pending = await asyncio.wait(
+            tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+    except Exception as exc:
+        logging.info("OpenCode noVNC relay closed: %s", exc)
+    finally:
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+@app.get(OPENCODE_NOVNC_PREFIX + "/{asset_path:path}")
+async def opencode_novnc_asset(asset_path: str):
+    """同梱 noVNC 資産を ubuntu-UI と同一オリジンで配信する。"""
+    if not asset_path:
+        return RedirectResponse(url=f"{OPENCODE_NOVNC_PREFIX}/vnc.html")
+    base = _desktop_novnc_asset_dir().resolve()
+    target = (base / asset_path).resolve()
+    if target != base and base not in target.parents:
+        raise HTTPException(status_code=404, detail="invalid asset path")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="asset not found")
+    suffix = target.suffix.lower()
+    media_type = {
+        ".html": "text/html",
+        ".js": "text/javascript",
+        ".json": "application/json",
+        ".css": "text/css",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".ico": "image/x-icon",
+        ".mp3": "audio/mpeg",
+        ".ttf": "font/ttf",
+    }.get(suffix) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    return FileResponse(
+        target, media_type=media_type,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 # --- 8.6 ノートPC 蓋閉じでもスリープしない設定 (systemd-logind) ---

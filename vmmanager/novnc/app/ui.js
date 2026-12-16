@@ -195,6 +195,9 @@ const UI = {
         UI.initSetting('repeaterID', '');
         UI.initSetting('reconnect', false);
         UI.initSetting('reconnect_delay', 5000);
+        // 再接続の最大試行回数 (0 なら無制限)。ポータルの画面共有許可待ちのように
+        // サーバー側が許可されるまで接続が拒否され続ける場合に備える。
+        UI.initSetting('reconnect_max_attempts', 0);
         UI.initSetting('keep_device_awake', false);
     },
     // Adds a link to the label elements on the corresponding input elements
@@ -1208,7 +1211,30 @@ const UI = {
             return;
         }
 
-        UI.connect(null, UI.reconnectPassword);
+        // URL のフラグメント (#password=...) が変わっていれば最新のパスワードを使う
+        // (分割ページがキャッシュ避けの ?r= を付け直して再読み込みした場合など)
+        const password = UI.getSetting('password') || UI.reconnectPassword;
+        UI.reconnectPassword = password;
+        UI.connect(null, password);
+
+        // connect() の途中で rfb が作れずに失敗した場合は disconnectFinished が
+        // 呼ばれず再接続タイマーが再登録されないため、ここで次回を予約する。
+        if (typeof UI.rfb === 'undefined' && UI.reconnectCallback === null) {
+            UI.scheduleReconnect();
+        }
+    },
+
+    // 再接続を予約する。reconnect_max_attempts が 0 なら無制限。
+    scheduleReconnect() {
+        const maxAttempts = parseInt(UI.getSetting('reconnect_max_attempts'));
+        if (maxAttempts > 0 && (UI.reconnectAttempts || 0) >= maxAttempts) {
+            return false;
+        }
+        UI.reconnectAttempts = (UI.reconnectAttempts || 0) + 1;
+        UI.updateVisualState('reconnecting');
+        const delay = parseInt(UI.getSetting('reconnect_delay'));
+        UI.reconnectCallback = setTimeout(UI.reconnect, delay);
+        return true;
     },
 
     cancelReconnect() {
@@ -1216,6 +1242,8 @@ const UI = {
             clearTimeout(UI.reconnectCallback);
             UI.reconnectCallback = null;
         }
+        UI.reconnectAttempts = 0;
+        UI.inhibitReconnect = true;
 
         UI.updateVisualState('disconnected');
 
@@ -1226,6 +1254,7 @@ const UI = {
     connectFinished(e) {
         UI.connected = true;
         UI.inhibitReconnect = false;
+        UI.reconnectAttempts = 0;
 
         let msg;
         if (UI.getSetting('encrypt')) {
@@ -1244,6 +1273,12 @@ const UI = {
 
     disconnectFinished(e) {
         const wasConnected = UI.connected;
+        // WebSocket がまだ接続中 (接続完了前) のまま閉じた場合、rfb.js は
+        // "disconnect" を発火しない。ここで rfb を片付けないと reconnect() が
+        // 早期 return して再接続できなくなるため、先に切断処理を済ませる。
+        if (UI.rfb && UI.rfb._rfbConnectionState !== 'disconnected') {
+            try { UI.rfb.disconnect(); } catch (err) { Log.Warn("disconnect cleanup: " + err); }
+        }
 
         // This variable is ideally set when disconnection starts, but
         // when the disconnection isn't clean or if it is initiated by
@@ -1264,13 +1299,12 @@ const UI = {
             }
         }
         // If reconnecting is allowed process it now
-        if (UI.getSetting('reconnect', false) === true && !UI.inhibitReconnect) {
-            UI.updateVisualState('reconnecting');
-
-            const delay = parseInt(UI.getSetting('reconnect_delay'));
-            UI.reconnectCallback = setTimeout(UI.reconnect, delay);
+        if (UI.getSetting('reconnect', false) === true && !UI.inhibitReconnect
+                && UI.scheduleReconnect()) {
             return;
         } else {
+            UI.reconnectAttempts = 0;
+            UI.inhibitReconnect = true;
             UI.updateVisualState('disconnected');
             UI.showStatus(_("Disconnected"), 'normal');
         }
@@ -1281,6 +1315,15 @@ const UI = {
 
         UI.openControlbar();
         UI.openConnectPanel();
+
+        // 埋め込み (分割ページ) 側へ切断を通知する。同一オリジン時のみ有効。
+        // 再接続中 (無限リトライ) は通知しない。通知するのは再接続しない切断時
+        // (手動切断 / ユーザーがキャンセル / 試行回数の上限に達した場合) のみ。
+        if (UI.reconnectCallback === null && window.parent && window.parent !== window) {
+            try {
+                window.parent.postMessage({ type: "ubuntu-novnc-disconnected" }, window.location.origin);
+            } catch (err) { /* ignore */ }
+        }
     },
 
     securityFailed(e) {
