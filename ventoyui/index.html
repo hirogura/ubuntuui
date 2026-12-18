@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<title>Ventoy-UI v0.5.0</title>
+<title>Ventoy-UI v0.7.1</title>
 <style>
   body { font-family: sans-serif; max-width: 760px; margin: 0 auto; padding: 16px; background: #f4f6f8; color: #222; }
   h1 { font-size: 1.6em; }
@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<h1>Ventoy-UI <span id="version">v0.5.0</span></h1>
+<h1>Ventoy-UI <span id="version">v0.7.1</span></h1>
 <p class="muted">CachyOS (デスクトップ環境なし) 向け Ventoy 作成 Web-UI ・ 127.0.0.1:3363にバインド (Tailscale Serve経由でhttps公開)</p>
 
 <div class="card">
@@ -123,7 +123,7 @@
 
 <div class="card">
   <h2>6. Windows11用設定ファイル作成</h2>
-  <p class="muted">同梱した <code>scripts/ventoy-win.sh</code> を作業ディレクトリへコピーして実行します (外部ダウンロードなし)。Ventoyパーティション直下に <code>ventoy/ventoy.json</code> (Win11チェック回避+自動インストール) と <code>ventoy/autounattend.xml</code> (日本語・ローカルuser・BitLocker無効化等) を作成します。</p>
+  <p class="muted">同梱した <code>scripts/ventoy-win.sh</code> を作業ディレクトリへコピーして実行します (外部ダウンロードなし)。Ventoyパーティション直下に <code>ventoy/ventoy.json</code> (Win11チェック回避+自動インストール) と <code>ventoy/autounattend.xml</code> (日本語・ローカルuser・BitLocker無効化等) を作成します。26H2のOOBEで国・キーボード・第2キーボード追加画面が止まらないよう、specializeでデバイス地域 (日本) を先行設定します。</p>
   <code>cp scripts/ventoy-win.sh win11/ventoy-win.sh<br>
   chmod +x win11/ventoy-win.sh<br>
   ./win11/ventoy-win.sh</code>
@@ -166,7 +166,7 @@ let logTimer = null;
 async function loadStatus() {
   const res = await fetch('/api/status');
   const j = await res.json();
-  document.getElementById('version').textContent = j.version || 'v0.5.0';
+  document.getElementById('version').textContent = j.version || 'v0.7.1';
   const st = j.ventoy_installed ? ('インストール済み' + (j.ventoy_version ? ' (' + j.ventoy_version + ')' : '')) : '未インストール';
   document.getElementById('ventoyStatus').textContent = st + ' @ ' + j.ventoy_dir;
   const sel = document.getElementById('device');

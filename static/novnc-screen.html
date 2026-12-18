@@ -25,6 +25,7 @@
   <span class="spacer"></span>
   <button id="btn-reload" type="button">両方再読み込み</button>
   <button id="btn-swap" type="button">左右入替</button>
+  <button id="btn-zenkaku" type="button" title="IMEのオン/オフ (半角/全角キー)">半角/全角</button>
   <button id="btn-vnc-full" type="button">画面全画面</button>
 </div>
 <div id="wrap">
@@ -111,6 +112,13 @@
   load();
 
   document.getElementById("btn-reload").addEventListener("click", load);
+  // 半角/全角キー (XK_Zenkaku_Hankaku = 0xff2a) を右ペインの noVNC へ送信して IME を切り替える。
+  document.getElementById("btn-zenkaku").addEventListener("click", function () {
+    if (right && right.contentWindow) {
+      right.contentWindow.postMessage(
+        { type: "ubuntu-novnc-send-key", keysym: 0xff2a, code: "" }, location.origin);
+    }
+  });
   document.getElementById("btn-swap").addEventListener("click", function () {
     swapped = !swapped;
     paneL.parentNode.insertBefore(paneL, paneR);

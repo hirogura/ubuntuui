@@ -92,6 +92,8 @@ function switchTab(tab) {
     loadTimeshiftPage();
   } else if (tab === 'apps') {
     loadAppsPage();
+  } else if (tab === 'ai-browser') {
+    loadAiBrowserPage();
   } else if (tab === 'remotedesktop') {
     loadRemoteDesktopPage();
   } else if (tab === 'selfcode') {
@@ -2424,7 +2426,7 @@ function renderVncCard(data) {
         VNC サーバー (Wayland: TigerVNC w0vncserver / GNOME リモートデスクトップの VNC / ubuntu-UI 同梱のポータルブリッジ / KRfb のいずれか自動選択、X11: TigerVNC x0vncserver) がこのPCの実画面を配信し、noVNC で操作します。
         GNOME リモートデスクトップ (RDP) の設定や SelfRDP の導入は不要で、VNC パスワードは自動生成されて
         サーバー側 (0600) に保存されるため毎回の入力も不要です。新しい公開ポートは作らず、ubuntu-UI と同じ
-        3355 番経由で接続します (「アプリ/設定」の「noVNC同時表示」と同じ VNC サーバーを共用します)。
+        3355 番経由で接続します (「AIブラウザ」の「noVNC同時表示」と同じ VNC サーバーを共用します)。
         Wayland では初回のみ、このPCの画面に画面共有の許可ダイアログが表示されることがあるため実機で
         「許可」してください (記憶され次回以降は自動接続。許可するまで自動で再接続を試み続けます)。
         表示サイズは「小 (既定) / 中 / 大」ボタンで切り替えられます。
@@ -3728,11 +3730,15 @@ async function loadAppsPage() {
   await loadAppsStatus();
   await loadAppsShortcuts();
   await loadVentoyUI();
-  await loadOpenCodeDesktopMinimize();
   await loadSpeedtestStatus();
   await loadLidSwitch();
   await loadBingWallpaper();
   await loadSecuritySettings();
+}
+
+// --- AIブラウザページ (OpenCode Desktop) ---
+async function loadAiBrowserPage() {
+  await loadOpenCodeDesktopMinimize();
 }
 
 // --- 設定: セキュリティ (SSH) ---

@@ -254,6 +254,17 @@ const UI = {
         // resize events aren't available for elements
         window.addEventListener('resize', UI.updateControlbarHandle);
 
+        // 埋め込みページ (親画面) からのキー送信要求を受ける (ubuntu-UI 追加)。
+        // 親画面の「半角/全角」ボタン等から postMessage で keysym を渡してもらい、
+        // UI.sendKey でそのまま送信する。同一オリジンからのみ受け付ける。
+        window.addEventListener('message', (e) => {
+            if (e.origin !== window.location.origin) return;
+            if (!e.data || e.data.type !== 'ubuntu-novnc-send-key') return;
+            if (typeof UI.rfb === 'undefined' || !UI.rfb) return;
+            if (typeof e.data.keysym !== 'number') return;
+            UI.sendKey(e.data.keysym, e.data.code || '', e.data.down);
+        });
+
         const exps = document.getElementsByClassName("noVNC_expander");
         for (let i = 0;i < exps.length;i++) {
             exps[i].addEventListener('click', UI.toggleExpander);

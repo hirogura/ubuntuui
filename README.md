@@ -1,7 +1,12 @@
 # ubuntu-UI
 
-Webベースのサーバー管理ツール (現在のバージョン: **v.6.0.0**)。Tailscale内のHTTPS経由でアクセス可能です。
+Webベースのサーバー管理ツール (現在のバージョン: **v.6.7.0**)。Tailscale内のHTTPS経由でアクセス可能です。
 serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべてこのリポジトリに同梱しています。
+
+## v.6.7.0 の主な変更点
+
+- 左サイドバーの「アプリ/設定」の下に「AIブラウザ」項目を追加し、右ペインの専用ページに「OpenCode Desktop」カードを移動しました (cachy-UI v6.5.0〜v6.5.3 の移植)。「リモート操作」タブの VNC カードの案内文も「AIブラウザ」タブ表記に直しています。Ventoy-UI は「アプリ/設定」の Webアプリに残置しています。また「noVNC同時表示」画面に cachy-UI v6.5.2 相当の「半角/全角」ボタンを追加し、IME のオン/オフを切り替えられるようにしました。
+- Ventoy-UI を v0.7.1 に上げました (cachy-UI v6.7.0〜v6.7.1 の Ventoy-UI v0.6.0〜v0.7.1 相当の移植)。Windows 11 26H2 の OOBE で「国または地域」「キーボードレイアウト」「2つ目のキーボードレイアウト」で止まらないよう、ロケール4項目は oobeSystem でのみ指定し、specialize では `DeviceRegion=122` (日本)・`BypassNRO=1` を `cmd.exe /c ... || exit 0` で包んで先行設定します (v0.7.0 の `oobe.xml` 配置用PowerShell命令は特殊化失敗の原因になったため入れていません)。`ventoy.json` には `VTOY_WIN11_BYPASS_NRO` と `autosel: 1` も入れます。
 
 ## v.6.0.0 の主な変更点
 
@@ -74,7 +79,8 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 | リモート操作 | VNCで接続 (noVNC) と、同梱の SelfRDP の IronRDP WASM クライアントによる RDP 接続を内蔵。RDP はこの PC (127.0.0.1:3389) 専用で、ユーザー名・任意パスワード・解像度を指定して接続。表示は「縮小して全体表示」(既定) / 「ウィンドウに合わせる」 / 「原寸大」から選択。方式は自動判定、描画は軽量化固定。接続中は半角/全角・変換・無変換・Ctrl+Alt+Del・Win・Alt+Tab の特殊キーを送信可能。未導入時はターミナルでインストール。VNC は表示サイズ「小/中/大」を切替可能で、RDP サーバー設定なしに利用可能 (VNC サーバーは自動選択・初回のみ apt で導入、パスワードは自動生成して保存。VNC カードは SelfRDP 未導入時も表示されます) |
 | バックアップ/復元 | `/iso` 内の Clonezilla Live ISO をループバックブートして無人実行するパーティション単位のバックアップ・復元。ISOのWebダウンロード（進捗・キャンセル対応）にも対応 |
 | Timeshift | rsync/btrfs モードでのスナップショット作成・一覧・削除・復元、除外フォルダ設定、cronによるスケジュール設定（頻度・保持数・メール抑止）。インストールもWebから実施可能 |
-| アプリ/設定 | 各アプリのインストール、Bing壁紙の自動取得・設定、デスクトップショートカットの作成、Ventoy-UI（Webアプリ）の導入・起動、OpenCode Desktop の導入 (公式 CLI + Desktop `.deb`、Tailscale Serve の HTTPS:3379 でテールネット内のみ公開) とペアリングリンク・パスワード表示、「noVNC同時表示」(OpenCode + このPCの画面の分割ページ) ・「SelfRDP同時表示」(右ペインにリモート操作タブを表示する分割ページ) ・「最小化で起動する」チェックボックス (GNOME では Shell 拡張機能、KDE では KWin ルールで設定)、ノートPCの蓋閉じスリープ抑止の設定、セキュリティ（SSHをTailnet内限定に変更 / SSHを無効化。Ubuntu の `ssh.socket` による socket activation も含めて停止するため、無効化後は 22 番ポートの待受も解除され「公開ポート」の検出に出なくなります） |
+| アプリ/設定 | 各アプリのインストール、Bing壁紙の自動取得・設定、デスクトップショートカットの作成、Ventoy-UI（Webアプリ）の導入・起動、ノートPCの蓋閉じスリープ抑止の設定、セキュリティ（SSHをTailnet内限定に変更 / SSHを無効化。Ubuntu の `ssh.socket` による socket activation も含めて停止するため、無効化後は 22 番ポートの待受も解除され「公開ポート」の検出に出なくなります） |
+| AIブラウザ | OpenCode Desktop の導入 (公式 CLI + Desktop `.deb`、Tailscale Serve の HTTPS:3379 でテールネット内のみ公開) とペアリングリンク・パスワード表示、「noVNC同時表示」(OpenCode + このPCの画面の分割ページ) ・「SelfRDP同時表示」(右ペインにリモート操作タブを表示する分割ページ) ・「最小化で起動する」チェックボックス (GNOME では Shell 拡張機能、KDE では KWin ルールで設定)、「noVNC同時表示」の画面には「半角/全角」ボタンを追加しています |
 | スピードテスト | Ookla 公式 Speedtest CLI のインストールと、日本のサーバーでの回線速度計測 (下り/上り・Ping・ジッタ・パケットロス・結果 URL を表示) |
 | ubuntu-UI一括管理 | Tailnet内で稼働中のubuntu-UIを自動検出して一覧表示。ピン留めしたサーバー（ホスト名/CPU使用率・温度/メモリ使用率/ディスク使用量）をページ上部に固定表示し、ホスト名クリックで新しいタブで開く。更新間隔と「タブ非表示時に更新停止」をブラウザに保存可能 |
 | システム操作 | ubuntu-UIのリフレッシュ（ブラウザ再読み込み）・再起動・アップデート（セルフアップデート）、PC本体の再起動・シャットダウン |
@@ -117,7 +123,7 @@ serv-UI (Ubuntu/GRUB/apt) の後継で、連携アプリのソースをすべて
 - **VNCで接続**: RDP サーバーなしでこの PC を操作できます。VNC サーバー (127.0.0.1:5910) はセッションと導入状況から自動選択します (Wayland: TigerVNC `w0vncserver` / GNOME リモートデスクトップの VNC / 同梱のポータルブリッジ (`portalvnc.py`) / KRfb、X11: TigerVNC `x0vncserver`・`x0tigervncserver`)。無い場合は初回接続時に apt で導入し、ユーザーサービスとして起動します。表示は「小 (既定) / 中 / 大」から切り替えられます (選択はブラウザ内保持)。
 - VNC パスワードは自動生成してサーバー側 (`~/.config/ubuntuui-novnc/`、0600) に保存し、接続時に自動入力します。Wayland の画面共有の許可ダイアログが出る方式では初回のみ実機 (または SelfRDP) で許可が必要ですが、許可は記憶されるため PC 再起動後もダイアログなしで接続できます (restore token を保持。TigerVNC w0 では token 形式の不一致対策で PermissionStore への別名キー複製も行います)。X11 セッションや GNOME リモートデスクトップの VNC (パスワード認証) では許可ダイアログ自体が出ません。
 - VNC も **Tailscale Serve の公開ポートは増やしません**。noVNC 資産は `/novnc-desktop/` から、WebSocket は `/novnc-desktop/websockify` から同一オリジンで中継するため、ブラウザは ubuntu-UI と同じ 3355 番だけを見ます。なお TigerVNC 方式以外の VNC サーバー (KRfb / GNOME) はループバック以外にも待受する場合がありますが、パスワード認証必須 (自動生成) です。
-- 「アプリ/設定」の「OpenCode Desktop」カードの「noVNC同時表示」では OpenCode (左) + このPCの画面 (右・noVNC) の分割ページ (`static/novnc-screen.html`) を、「SelfRDP同時表示」では右ペインを「リモート操作」タブだけを表示する埋め込みモードにした分割ページ (`static/selfrdp-screen.html`、`?view=remotedesktop`) を、それぞれ別タブで開きます。
+- 「AIブラウザ」の「OpenCode Desktop」カードの「noVNC同時表示」では OpenCode (左) + このPCの画面 (右・noVNC) の分割ページ (`static/novnc-screen.html`) を、「SelfRDP同時表示」では右ペインを「リモート操作」タブだけを表示する埋め込みモードにした分割ページ (`static/selfrdp-screen.html`、`?view=remotedesktop`) を、それぞれ別タブで開きます。
 
 ### アプリ/設定について
 
