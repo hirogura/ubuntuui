@@ -15,7 +15,7 @@
   .pane { display:flex; flex-direction:column; min-width:0; }
   .pane > .label { height:22px; line-height:22px; padding:0 8px; font-size:11px; color:#aaa; background:#252526; border-bottom:1px solid #333; white-space:nowrap; overflow:hidden; }
   .pane iframe { flex:1; width:100%; border:0; background:#fff; min-height:0; }
-  #divider { width:6px; cursor:col-resize; background:#333; flex:none; }
+  #divider { width:6px; cursor:col-resize; background:#333; flex:none; touch-action:none; }
   #divider:hover, #divider.drag { background:#007fd4; }
 </style>
 </head>
@@ -23,6 +23,7 @@
 <div id="bar">
   <span><b>OpenCode</b>（左）＋ <b>このPCの画面</b>（右・SelfRDP）</span>
   <span class="spacer"></span>
+  <button id="btn-disconnect" type="button">切断</button>
   <button id="btn-reload" type="button">両方再読み込み</button>
   <button id="btn-swap" type="button">左右入替</button>
   <button id="btn-rdp-full" type="button">画面全画面</button>
@@ -68,14 +69,32 @@
     paneL.style.flex = "0 0 " + basis + "%";
     paneR.style.flex = "1 1 auto";
   }
-  function load() {
-    left.src = ocUrl();
+  var rdpDisconnected = false;
+  function loadRight() {
     right.src = rdpUrl() + (rdpUrl().includes("?") ? "&" : "?") + "r=" + Date.now();
+  }
+  function load() {
+    rdpDisconnected = false;
+    document.getElementById("btn-disconnect").textContent = "切断";
+    left.src = ocUrl();
+    loadRight();
   }
   applyBasis();
   load();
 
   document.getElementById("btn-reload").addEventListener("click", load);
+  // 右ペイン (SelfRDP) だけ切断/再接続する。
+  document.getElementById("btn-disconnect").addEventListener("click", function () {
+    if (rdpDisconnected) {
+      rdpDisconnected = false;
+      this.textContent = "切断";
+      loadRight();
+    } else {
+      rdpDisconnected = true;
+      right.src = "about:blank";
+      this.textContent = "再接続";
+    }
+  });
   document.getElementById("btn-swap").addEventListener("click", function () {
     swapped = !swapped;
     paneL.parentNode.insertBefore(paneL, paneR);
@@ -87,8 +106,13 @@
   });
 
   var divider = document.getElementById("divider");
-  divider.addEventListener("mousedown", function (e) {
+  // ドラッグ中は iframe がマウスイベントを奪って mousemove が途切れるため、
+  // pointer capture で区切り線にイベントを固定し、iframe の pointer-events も止める。
+  divider.addEventListener("pointerdown", function (e) {
     divider.classList.add("drag");
+    divider.setPointerCapture(e.pointerId);
+    left.style.pointerEvents = "none";
+    right.style.pointerEvents = "none";
     function move(ev) {
       var rect = wrap.getBoundingClientRect();
       var pct = ((ev.clientX - rect.left) / rect.width) * 100;
@@ -98,11 +122,15 @@
     }
     function up() {
       divider.classList.remove("drag");
-      document.removeEventListener("mousemove", move);
-      document.removeEventListener("mouseup", up);
+      left.style.pointerEvents = "";
+      right.style.pointerEvents = "";
+      divider.removeEventListener("pointermove", move);
+      divider.removeEventListener("pointerup", up);
+      divider.removeEventListener("pointercancel", up);
     }
-    document.addEventListener("mousemove", move);
-    document.addEventListener("mouseup", up);
+    divider.addEventListener("pointermove", move);
+    divider.addEventListener("pointerup", up);
+    divider.addEventListener("pointercancel", up);
     e.preventDefault();
   });
 })();
